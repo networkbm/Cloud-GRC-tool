@@ -62,7 +62,7 @@ The easiest way to use CloudGRC is directly from your cloud provider's shell —
 ```bash
 git clone https://github.com/networkbm/cloudgrc.git
 cd cloudgrc
-pip install rich questionary
+pip install -r requirements.txt
 ```
 > `boto3` is pre-installed in AWS CloudShell — no need to install it separately.
 
