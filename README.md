@@ -1,7 +1,7 @@
 # CloudGRC
 
 Multi-cloud compliance evidence collector for AWS, GCP, and Azure.  
-Connect to your cloud environment, select what to collect, and receive a packaged ZIP of evidence mapped to FedRAMP controls — ready for audits, assessments, and POA&Ms.
+Connect to your cloud environment, select what to collect, and receive a packaged ZIP of evidence mapped to NIST 800-53 controls — ready for audits, assessments, and POA&Ms.
 
 Crafted by networkbm
 
@@ -64,7 +64,7 @@ git clone https://github.com/networkbm/cloudgrc.git
 cd cloudgrc
 pip install -r requirements.txt
 ```
-> `boto3` is pre-installed in AWS CloudShell — no need to install it separately.
+> `boto3` is pre-installed in AWS CloudShell — `pip install -r requirements.txt` will skip it if already present.
 
 3. Run:
 ```bash
@@ -138,7 +138,7 @@ cloudgrc_evidence_20260426_143022.zip
 ```
 
 Each JSON file contains:
-- `metadata` — category, cloud provider, FedRAMP controls, timestamp
+- `metadata` — category, cloud provider, NIST 800-53 controls, timestamp
 - `data` — raw collected evidence
 - `errors` — any API permission errors encountered during collection
 
@@ -148,7 +148,7 @@ Each JSON file contains:
 
 ## Findings
 
-After collection, CloudGRC automatically analyzes the evidence and flags suspicious configurations mapped to FedRAMP controls. Examples:
+After collection, CloudGRC automatically analyzes the evidence and flags suspicious configurations mapped to NIST 800-53 controls. Examples:
 
 | Severity | Finding | Control |
 |---|---|---|
