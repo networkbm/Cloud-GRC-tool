@@ -13,8 +13,11 @@ class AWSStorageCollector(BaseCollector):
         s3 = self.session.client("s3")
         ec2 = self.session.client("ec2")
         rds = self.session.client("rds")
+        efs = self.session.client("efs")
+        dynamodb = self.session.client("dynamodb")
+        redshift = self.session.client("redshift")
+        elasticache = self.session.client("elasticache")
 
-        # S3 buckets
         try:
             buckets_resp = s3.list_buckets()
             buckets = buckets_resp.get("Buckets", [])
@@ -24,42 +27,36 @@ class AWSStorageCollector(BaseCollector):
                 name = bucket["Name"]
                 detail = {"Name": name}
 
-                # Encryption
                 try:
                     enc = s3.get_bucket_encryption(Bucket=name)
                     detail["encryption"] = enc["ServerSideEncryptionConfiguration"]
                 except ClientError:
                     detail["encryption"] = None
 
-                # Versioning
                 try:
                     ver = s3.get_bucket_versioning(Bucket=name)
                     detail["versioning"] = ver.get("Status", "Disabled")
                 except ClientError:
                     detail["versioning"] = "Unknown"
 
-                # Public access block
                 try:
                     pub = s3.get_public_access_block(Bucket=name)
                     detail["public_access_block"] = pub["PublicAccessBlockConfiguration"]
                 except ClientError:
                     detail["public_access_block"] = None
 
-                # Logging
                 try:
                     log = s3.get_bucket_logging(Bucket=name)
                     detail["logging"] = log.get("LoggingEnabled", None)
                 except ClientError:
                     detail["logging"] = None
 
-                # ACL
                 try:
                     acl = s3.get_bucket_acl(Bucket=name)
                     detail["acl"] = acl.get("Grants", [])
                 except ClientError:
                     detail["acl"] = None
 
-                # Bucket policy
                 try:
                     policy = s3.get_bucket_policy(Bucket=name)
                     detail["policy"] = policy.get("Policy")
@@ -72,7 +69,6 @@ class AWSStorageCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "list_buckets", "error": str(e)})
 
-        # EBS volumes
         try:
             volumes = []
             paginator = ec2.get_paginator("describe_volumes")
@@ -82,7 +78,6 @@ class AWSStorageCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "describe_volumes", "error": str(e)})
 
-        # RDS instances
         try:
             rds_instances = []
             paginator = rds.get_paginator("describe_db_instances")
@@ -92,7 +87,6 @@ class AWSStorageCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "describe_db_instances", "error": str(e)})
 
-        # RDS snapshots
         try:
             snapshots = []
             paginator = rds.get_paginator("describe_db_snapshots")
@@ -101,5 +95,51 @@ class AWSStorageCollector(BaseCollector):
             self.results["rds_snapshots"] = snapshots
         except ClientError as e:
             self.errors.append({"action": "describe_db_snapshots", "error": str(e)})
+
+        try:
+            ebs_snapshots = []
+            paginator = ec2.get_paginator("describe_snapshots")
+            for page in paginator.paginate(OwnerIds=["self"]):
+                ebs_snapshots.extend(page["Snapshots"])
+            self.results["ebs_snapshots"] = ebs_snapshots
+        except ClientError as e:
+            self.errors.append({"action": "describe_snapshots", "error": str(e)})
+
+        try:
+            self.results["rds_clusters"] = rds.describe_db_clusters()["DBClusters"]
+        except ClientError as e:
+            self.errors.append({"action": "describe_db_clusters", "error": str(e)})
+
+        try:
+            filesystems = efs.describe_file_systems()["FileSystems"]
+            for fs in filesystems:
+                try:
+                    fs["Policy"] = efs.describe_file_system_policy(
+                        FileSystemId=fs["FileSystemId"]).get("Policy")
+                except ClientError:
+                    fs["Policy"] = None
+            self.results["efs_file_systems"] = filesystems
+        except ClientError as e:
+            self.errors.append({"action": "describe_file_systems", "error": str(e)})
+
+        try:
+            tables = []
+            paginator = dynamodb.get_paginator("list_tables")
+            for page in paginator.paginate():
+                for name in page["TableNames"]:
+                    tables.append(dynamodb.describe_table(TableName=name)["Table"])
+            self.results["dynamodb_tables"] = tables
+        except ClientError as e:
+            self.errors.append({"action": "describe_dynamodb_tables", "error": str(e)})
+
+        try:
+            self.results["redshift_clusters"] = redshift.describe_clusters()["Clusters"]
+        except ClientError as e:
+            self.errors.append({"action": "describe_redshift_clusters", "error": str(e)})
+
+        try:
+            self.results["elasticache_clusters"] = elasticache.describe_cache_clusters()["CacheClusters"]
+        except ClientError as e:
+            self.errors.append({"action": "describe_cache_clusters", "error": str(e)})
 
         return self.results

@@ -17,7 +17,6 @@ class GCPEncryptionCollector(BaseCollector):
         try:
             kms_client = kms_v1.KeyManagementServiceClient(credentials=self.credentials)
 
-            # Key rings (across all locations)
             try:
                 locations = ["global", "us", "us-east1", "us-east4", "us-central1",
                              "us-west1", "us-west2", "europe-west1", "europe-west2",
@@ -36,7 +35,6 @@ class GCPEncryptionCollector(BaseCollector):
                                 "create_time": str(kr.create_time),
                             })
 
-                            # Keys in this keyring
                             try:
                                 keys = list(kms_client.list_crypto_keys(parent=kr.name))
                                 for key in keys:

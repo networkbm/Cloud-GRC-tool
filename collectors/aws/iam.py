@@ -11,8 +11,8 @@ class AWSIAMCollector(BaseCollector):
 
     def collect(self) -> dict:
         iam = self.session.client("iam")
+        accessanalyzer = self.session.client("accessanalyzer")
 
-        # Users
         try:
             users = []
             paginator = iam.get_paginator("list_users")
@@ -22,7 +22,6 @@ class AWSIAMCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "list_users", "error": str(e)})
 
-        # Credential report
         try:
             iam.generate_credential_report()
             report = iam.get_credential_report()
@@ -30,14 +29,12 @@ class AWSIAMCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "credential_report", "error": str(e)})
 
-        # Password policy
         try:
             policy = iam.get_account_password_policy()
             self.results["password_policy"] = policy["PasswordPolicy"]
         except ClientError as e:
             self.errors.append({"action": "password_policy", "error": str(e)})
 
-        # MFA devices
         try:
             mfa_devices = []
             paginator = iam.get_paginator("list_mfa_devices")
@@ -47,7 +44,6 @@ class AWSIAMCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "list_mfa_devices", "error": str(e)})
 
-        # Roles
         try:
             roles = []
             paginator = iam.get_paginator("list_roles")
@@ -57,17 +53,22 @@ class AWSIAMCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "list_roles", "error": str(e)})
 
-        # Managed policies
         try:
             policies = []
             paginator = iam.get_paginator("list_policies")
             for page in paginator.paginate(Scope="Local"):
                 policies.extend(page["Policies"])
+            for pol in policies:
+                try:
+                    version = iam.get_policy_version(
+                        PolicyArn=pol["Arn"], VersionId=pol["DefaultVersionId"])
+                    pol["PolicyDocument"] = version["PolicyVersion"]["Document"]
+                except ClientError:
+                    pol["PolicyDocument"] = None
             self.results["custom_policies"] = policies
         except ClientError as e:
             self.errors.append({"action": "list_policies", "error": str(e)})
 
-        # Groups
         try:
             groups = []
             paginator = iam.get_paginator("list_groups")
@@ -77,14 +78,12 @@ class AWSIAMCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "list_groups", "error": str(e)})
 
-        # Account summary
         try:
             summary = iam.get_account_summary()
             self.results["account_summary"] = summary["SummaryMap"]
         except ClientError as e:
             self.errors.append({"action": "account_summary", "error": str(e)})
 
-        # Access keys per user
         try:
             access_keys = []
             for user in self.results.get("users", []):
@@ -94,5 +93,44 @@ class AWSIAMCollector(BaseCollector):
             self.results["access_keys"] = access_keys
         except ClientError as e:
             self.errors.append({"action": "list_access_keys", "error": str(e)})
+
+        try:
+            self.results["saml_providers"] = iam.list_saml_providers()["SAMLProviderList"]
+        except ClientError as e:
+            self.errors.append({"action": "list_saml_providers", "error": str(e)})
+
+        try:
+            self.results["oidc_providers"] = iam.list_open_id_connect_providers()["OpenIDConnectProviderList"]
+        except ClientError as e:
+            self.errors.append({"action": "list_open_id_connect_providers", "error": str(e)})
+
+        try:
+            self.results["virtual_mfa_devices"] = iam.list_virtual_mfa_devices()["VirtualMFADevices"]
+        except ClientError as e:
+            self.errors.append({"action": "list_virtual_mfa_devices", "error": str(e)})
+
+        try:
+            profiles = []
+            paginator = iam.get_paginator("list_instance_profiles")
+            for page in paginator.paginate():
+                profiles.extend(page["InstanceProfiles"])
+            self.results["instance_profiles"] = profiles
+        except ClientError as e:
+            self.errors.append({"action": "list_instance_profiles", "error": str(e)})
+
+        try:
+            self.results["server_certificates"] = iam.list_server_certificates()["ServerCertificateMetadataList"]
+        except ClientError as e:
+            self.errors.append({"action": "list_server_certificates", "error": str(e)})
+
+        try:
+            self.results["account_aliases"] = iam.list_account_aliases()["AccountAliases"]
+        except ClientError as e:
+            self.errors.append({"action": "list_account_aliases", "error": str(e)})
+
+        try:
+            self.results["access_analyzers"] = accessanalyzer.list_analyzers()["analyzers"]
+        except ClientError as e:
+            self.errors.append({"action": "list_analyzers", "error": str(e)})
 
         return self.results

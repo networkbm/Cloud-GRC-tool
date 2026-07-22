@@ -22,24 +22,15 @@ class MockCollector(BaseCollector):
 
     def collect(self) -> dict:
         import time
-        time.sleep(random.uniform(0.3, 1.2))  # simulate API latency
+        time.sleep(random.uniform(0.3, 1.2))
 
         if self.simulate_error:
             self.errors.append({"action": "mock_action", "error": "Simulated permission denied"})
 
-        generators = {
-            "iam": self._mock_iam,
-            "network": self._mock_network,
-            "storage": self._mock_storage,
-            "compute": self._mock_compute,
-            "logging": self._mock_logging,
-            "encryption": self._mock_encryption,
-            "monitoring": self._mock_monitoring,
-            "vulnerability": self._mock_vulnerability,
-            "backup": self._mock_backup,
-        }
-
-        fn = generators.get(self.category)
+        prefix = {"GCP": "_gcp_", "Azure": "_azure_"}.get(self.cloud, "_mock_")
+        fn = getattr(self, f"{prefix}{self.category}", None)
+        if fn is None:
+            fn = getattr(self, f"_mock_{self.category}", None)
         if fn:
             fn()
 
@@ -85,6 +76,35 @@ class MockCollector(BaseCollector):
             {"UserName": "svc-monitoring", "AccessKeyId": "AKIA0000000000000002",
              "Status": "Active", "CreateDate": "2026-01-15T00:00:00Z"},
         ]
+        self.results["custom_policies"] = [
+            {"PolicyName": "scoped-deploy", "Arn": _fake_arn("iam", "policy/scoped-deploy"),
+             "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                 {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"],
+                  "Resource": "arn:aws:s3:::prod-app-assets/*"}]}},
+            {"PolicyName": "legacy-admin", "Arn": _fake_arn("iam", "policy/legacy-admin"),
+             "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                 {"Effect": "Allow", "Action": "*", "Resource": "*"}]}},
+        ]
+        self.results["account_summary"] = {
+            "AccountMFAEnabled": 1,
+            "AccountAccessKeysPresent": 0,
+            "Users": 6,
+            "MFADevices": 5,
+        }
+        self.results["saml_providers"] = [
+            {"Arn": _fake_arn("iam", "saml-provider/Okta"), "ValidUntil": "2027-01-01T00:00:00Z"},
+        ]
+        self.results["oidc_providers"] = [
+            {"Arn": _fake_arn("iam", "oidc-provider/token.actions.githubusercontent.com")},
+        ]
+        self.results["instance_profiles"] = [
+            {"InstanceProfileName": f"profile-{r}", "Arn": _fake_arn("iam", f"instance-profile/profile-{r}")}
+            for r in ["ec2-ssm", "ecs-task", "codebuild"]
+        ]
+        self.results["account_aliases"] = ["acme-prod"]
+        self.results["access_analyzers"] = [
+            {"name": "account-analyzer", "type": "ACCOUNT", "status": "ACTIVE"},
+        ]
 
     def _mock_network(self):
         self.results["vpcs"] = [
@@ -105,6 +125,8 @@ class MockCollector(BaseCollector):
                                           "IpRanges": [{"CidrIp": "10.0.0.0/16"}]}]),
                 ("sg-db", "DB tier", [{"IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432,
                                         "IpRanges": [{"CidrIp": "172.16.0.0/16"}]}]),
+                ("default", "default VPC security group",
+                 [{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]),
             ])
         ]
         self.results["flow_logs"] = [
@@ -112,36 +134,104 @@ class MockCollector(BaseCollector):
              "ResourceId": "vpc-0a1b2c3d4e5f60001",
              "TrafficType": "ALL", "LogDestinationType": "cloud-watch-logs"}
         ]
+        self.results["network_acls"] = [
+            {"NetworkAclId": "acl-prod", "IsDefault": False, "Entries": [
+                {"RuleNumber": 100, "Protocol": "6", "RuleAction": "allow", "Egress": False,
+                 "CidrBlock": "10.0.0.0/8", "PortRange": {"From": 443, "To": 443}},
+            ]},
+            {"NetworkAclId": "acl-default", "IsDefault": True, "Entries": [
+                {"RuleNumber": 100, "Protocol": "6", "RuleAction": "allow", "Egress": False,
+                 "CidrBlock": "0.0.0.0/0", "PortRange": {"From": 22, "To": 22}},
+            ]},
+        ]
         self.results["subnets"] = [
             {"SubnetId": f"subnet-{i:08x}", "CidrBlock": f"10.0.{i}.0/24",
              "AvailabilityZone": f"us-east-1{'abc'[i%3]}",
              "MapPublicIpOnLaunch": i < 2}
             for i in range(6)
         ]
+        self.results["transit_gateways"] = [
+            {"TransitGatewayId": "tgw-0abc1234", "State": "available", "OwnerId": "123456789012"},
+        ]
+        self.results["waf_web_acls"] = [
+            {"Name": "prod-waf", "Id": "abc-123", "Description": "Front-door WAF"},
+        ]
+        self.results["route53_hosted_zones"] = [
+            {"Id": "/hostedzone/Z123", "Name": "acme.com.", "ResourceRecordSetCount": 42},
+        ]
+        self.results["cloudfront_distributions"] = [
+            {"Id": "E1ABCDEF", "DomainName": "d123.cloudfront.net", "Enabled": True},
+        ]
+        self.results["api_gateways_rest"] = [
+            {"id": "abc123", "name": "prod-api", "endpointConfiguration": {"types": ["PRIVATE"]},
+             "policy": '{"Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":"execute-api:Invoke"}]}'},
+            {"id": "def456", "name": "public-api", "endpointConfiguration": {"types": ["REGIONAL"]},
+             "policy": '{"Statement":[{"Effect":"Allow","Principal":"*","Action":"execute-api:Invoke"}]}'},
+        ]
+        self.results["vpc_endpoints"] = [
+            {"VpcEndpointId": f"vpce-{i:08x}", "ServiceName": svc, "VpcEndpointType": "Interface"}
+            for i, svc in enumerate(["com.amazonaws.us-east-1.s3", "com.amazonaws.us-east-1.kms"])
+        ]
 
     def _mock_storage(self):
+        tls_policy = ('{"Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*",'
+                      '"Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}')
+        public_acl = [{"Grantee": {"URI": "http://acs.amazonaws.com/groups/global/AllUsers"},
+                       "Permission": "READ"}]
         self.results["s3_buckets"] = [
             {"Name": name, "encryption": enc, "versioning": ver,
              "public_access_block": {"BlockPublicAcls": True, "BlockPublicPolicy": True,
                                       "IgnorePublicAcls": True, "RestrictPublicBuckets": True},
-             "logging": log}
-            for name, enc, ver, log in [
-                ("prod-app-assets", {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}, "Enabled", {"TargetBucket": "prod-access-logs"}),
-                ("prod-backups", {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}, "Enabled", None),
-                ("staging-uploads", {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}, "Suspended", None),
-                ("audit-logs", {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}, "Enabled", None),
+             "logging": log, "policy": pol, "acl": acl}
+            for name, enc, ver, log, pol, acl in [
+                ("prod-app-assets", {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}, "Enabled", {"TargetBucket": "prod-access-logs"}, tls_policy, []),
+                ("prod-backups", {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}, "Enabled", None, tls_policy, []),
+                ("staging-uploads", {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}, "Suspended", None, None, public_acl),
+                ("audit-logs", {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}, "Enabled", None, tls_policy, []),
             ]
         ]
         self.results["rds_instances"] = [
             {"DBInstanceIdentifier": "prod-postgres", "DBInstanceClass": "db.r6g.large",
              "Engine": "postgres", "EngineVersion": "15.4",
-             "StorageEncrypted": True, "MultiAZ": True,
+             "StorageEncrypted": True, "MultiAZ": True, "PubliclyAccessible": False,
+             "AutoMinorVersionUpgrade": True,
              "BackupRetentionPeriod": 35, "DeletionProtection": True},
+            {"DBInstanceIdentifier": "legacy-mysql", "DBInstanceClass": "db.t3.medium",
+             "Engine": "mysql", "EngineVersion": "5.7",
+             "StorageEncrypted": False, "MultiAZ": False, "PubliclyAccessible": True,
+             "AutoMinorVersionUpgrade": False,
+             "BackupRetentionPeriod": 3, "DeletionProtection": False},
         ]
         self.results["ebs_volumes"] = [
             {"VolumeId": f"vol-{i:010x}", "Size": size, "Encrypted": enc,
              "State": "in-use", "VolumeType": "gp3"}
             for i, (size, enc) in enumerate([(100, True), (500, True), (200, False), (50, True)])
+        ]
+        self.results["ebs_snapshots"] = [
+            {"SnapshotId": f"snap-{i:010x}", "VolumeId": f"vol-{i:010x}",
+             "Encrypted": enc, "State": "completed", "VolumeSize": size,
+             "StartTime": "2026-04-20T02:00:00Z"}
+            for i, (size, enc) in enumerate([(100, True), (500, False), (200, True), (50, False)])
+        ]
+        self.results["rds_clusters"] = [
+            {"DBClusterIdentifier": "prod-aurora", "Engine": "aurora-postgresql",
+             "StorageEncrypted": True, "MultiAZ": True, "BackupRetentionPeriod": 14},
+        ]
+        self.results["efs_file_systems"] = [
+            {"FileSystemId": "fs-0abc1234", "Encrypted": True, "LifeCycleState": "available",
+             "NumberOfMountTargets": 3, "Policy": None},
+            {"FileSystemId": "fs-0def5678", "Encrypted": True, "LifeCycleState": "available",
+             "NumberOfMountTargets": 1,
+             "Policy": '{"Statement":[{"Effect":"Allow","Principal":"*","Action":"elasticfilesystem:ClientMount"}]}'},
+        ]
+        self.results["dynamodb_tables"] = [
+            {"TableName": name, "TableStatus": "ACTIVE",
+             "SSEDescription": {"Status": "ENABLED"} if enc else {}}
+            for name, enc in [("sessions", True), ("audit-events", True), ("cache", False)]
+        ]
+        self.results["redshift_clusters"] = [
+            {"ClusterIdentifier": "analytics", "Encrypted": True, "NodeType": "ra3.xlplus",
+             "ClusterStatus": "available"},
         ]
 
     def _mock_compute(self):
@@ -149,6 +239,11 @@ class MockCollector(BaseCollector):
             {"InstanceId": f"i-{i:017x}", "InstanceType": itype,
              "State": {"Name": "running"}, "Platform": "linux",
              "IamInstanceProfile": {"Arn": _fake_arn("iam", f"instance-profile/role-ec2-ssm")},
+             "MetadataOptions": {"HttpTokens": "required" if name != "bastion" else "optional",
+                                 "HttpEndpoint": "enabled"},
+             "PublicIpAddress": "54.12.34.56" if name == "bastion" else None,
+             "SecurityGroups": ([{"GroupId": "sg-0000000003"}] if name == "bastion"
+                                else [{"GroupId": "sg-0000000001"}]),
              "Tags": [{"Key": "Name", "Value": name}]}
             for i, (name, itype) in enumerate([
                 ("prod-web-01", "t3.medium"), ("prod-web-02", "t3.medium"),
@@ -162,12 +257,53 @@ class MockCollector(BaseCollector):
              "Type": "application", "Scheme": "internet-facing",
              "State": {"Code": "active"}}
         ]
+        open_lambda = '{"Statement":[{"Effect":"Allow","Principal":"*","Action":"lambda:InvokeFunction"}]}'
+        scoped_lambda = ('{"Statement":[{"Effect":"Allow","Principal":{"Service":"apigateway.amazonaws.com"},'
+                         '"Action":"lambda:InvokeFunction","Condition":{"ArnLike":{"AWS:SourceArn":"arn:aws:execute-api:*"}}}]}')
+        self.results["lambda_functions"] = [
+            {"FunctionName": name, "Runtime": rt, "MemorySize": 512,
+             "Timeout": 30, "TracingConfig": {"Mode": "Active"},
+             "policy": pol, "url_config": url}
+            for name, rt, pol, url in [
+                ("api-handler", "python3.12", scoped_lambda, {"AuthType": "AWS_IAM"}),
+                ("image-resizer", "nodejs20.x", None, None),
+                ("nightly-report", "python3.12", scoped_lambda, None),
+                ("public-webhook", "go1.x", open_lambda, {"AuthType": "NONE"}),
+            ]
+        ]
+        self.results["ecs_clusters"] = [
+            {"clusterName": "prod-ecs", "status": "ACTIVE", "runningTasksCount": 24,
+             "activeServicesCount": 8},
+        ]
+        self.results["eks_clusters"] = [
+            {"name": "prod-eks", "status": "ACTIVE", "version": "1.29",
+             "logging": {"clusterLogging": [{"types": ["api", "audit"], "enabled": True}]},
+             "resourcesVpcConfig": {"endpointPublicAccess": True, "publicAccessCidrs": ["10.0.0.0/8"]},
+             "encryptionConfig": [{"resources": ["secrets"], "provider": {"keyArn": _fake_arn("kms", "key/eks")}}]},
+            {"name": "legacy-eks", "status": "ACTIVE", "version": "1.26",
+             "logging": {"clusterLogging": [{"types": ["api"], "enabled": False}]},
+             "resourcesVpcConfig": {"endpointPublicAccess": True, "publicAccessCidrs": ["0.0.0.0/0"]},
+             "encryptionConfig": []},
+        ]
+        self.results["classic_load_balancers"] = [
+            {"LoadBalancerName": "legacy-elb", "Scheme": "internet-facing",
+             "DNSName": "legacy-elb-1.us-east-1.elb.amazonaws.com"},
+        ]
+        self.results["amis"] = [
+            {"ImageId": "ami-0aaa1111", "Name": "prod-baseline-2026", "Public": False},
+            {"ImageId": "ami-0bbb2222", "Name": "old-shared-ami", "Public": True},
+        ]
+        self.results["key_pairs"] = [
+            {"KeyName": name, "KeyType": "ed25519"} for name in ["bastion-key", "deploy-key"]
+        ]
 
     def _mock_logging(self):
         self.results["cloudtrail_trails"] = [
             {"Name": "prod-trail", "S3BucketName": "audit-logs",
              "IsMultiRegionTrail": True, "LogFileValidationEnabled": True,
              "HasCustomEventSelectors": True,
+             "KmsKeyId": _fake_arn("kms", "key/cloudtrail"),
+             "CloudWatchLogsLogGroupArn": _fake_arn("logs", "log-group:/aws/cloudtrail/prod:*"),
              "status": {"IsLogging": True, "LatestDeliveryTime": "2026-04-23T06:00:00Z"},
              "event_selectors": [{"ReadWriteType": "All", "IncludeManagementEvents": True}]}
         ]
@@ -187,14 +323,30 @@ class MockCollector(BaseCollector):
             {"name": "default", "recording": True, "lastStatus": "SUCCESS",
              "lastStartTime": "2026-04-23T00:00:00Z"}
         ]
+        self.results["config_aggregators"] = [
+            {"ConfigurationAggregatorName": "org-aggregator",
+             "OrganizationAggregationSource": {"AllAwsRegions": True}},
+        ]
+        self.results["cloudtrail_event_data_stores"] = [
+            {"Name": "security-lake-store", "Status": "ENABLED", "MultiRegionEnabled": True,
+             "RetentionPeriod": 2555},
+        ]
+        self.results["log_metric_filters"] = [
+            {"filterName": name, "logGroupName": "/aws/cloudtrail/prod",
+             "metricTransformations": [{"metricName": name}]}
+            for name in ["RootAccountUsage", "UnauthorizedApiCalls", "ConsoleSigninFailures"]
+        ]
 
     def _mock_encryption(self):
+        scoped_kms = '{"Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":"kms:*","Resource":"*"}]}'
+        open_kms = '{"Statement":[{"Effect":"Allow","Principal":"*","Action":"kms:Decrypt","Resource":"*"}]}'
         self.results["kms_keys"] = [
             {"KeyId": f"mrk-{i:032x}",
              "KeyArn": _fake_arn("kms", f"key/mrk-{i:032x}"),
              "metadata": {"KeyState": "Enabled", "KeyUsage": "ENCRYPT_DECRYPT",
                            "KeyManager": mgr, "Description": desc},
-             "rotation_enabled": rot}
+             "rotation_enabled": rot,
+             "policy": open_kms if i == 1 else scoped_kms}
             for i, (desc, mgr, rot) in enumerate([
                 ("RDS encryption key", "CUSTOMER", True),
                 ("S3 data key", "CUSTOMER", True),
@@ -205,6 +357,25 @@ class MockCollector(BaseCollector):
         self.results["kms_aliases"] = [
             {"AliasName": f"alias/{name}", "TargetKeyId": f"mrk-{i:032x}"}
             for i, name in enumerate(["rds-prod", "s3-prod", "ebs-prod"])
+        ]
+        self.results["acm_certificates"] = [
+            {"DomainName": dn, "Status": "ISSUED", "InUse": True,
+             "NotAfter": "2026-11-01T00:00:00Z"}
+            for dn in ["acme.com", "*.acme.com", "api.acme.com"]
+        ]
+        secret_open = '{"Statement":[{"Effect":"Allow","Principal":"*","Action":"secretsmanager:GetSecretValue"}]}'
+        self.results["secrets"] = [
+            {"Name": name, "ARN": _fake_arn("secretsmanager", f"secret:{name}"),
+             "KmsKeyId": "alias/aws/secretsmanager", "RotationEnabled": rot,
+             "ResourcePolicy": pol}
+            for name, rot, pol in [("prod/db/password", True, None),
+                                   ("prod/api/token", False, None),
+                                   ("shared/legacy-token", True, secret_open)]
+        ]
+        self.results["ssm_parameters"] = [
+            {"Name": name, "Type": ptype, "Tier": "Standard"}
+            for name, ptype in [("/prod/db/host", "String"), ("/prod/db/password", "SecureString"),
+                                ("/prod/feature-flags", "String")]
         ]
 
     def _mock_monitoring(self):
@@ -238,6 +409,32 @@ class MockCollector(BaseCollector):
                 ("CloudTrail log file validation disabled", "MEDIUM", "PASSED"),
             ]
         ]
+        self.results["security_hub_standards"] = [
+            {"StandardsArn": arn, "StandardsStatus": "READY"}
+            for arn in ["standards/aws-foundational-security-best-practices/v/1.0.0",
+                        "standards/cis-aws-foundations-benchmark/v/1.4.0",
+                        "standards/nist-800-53/v/5.0.0"]
+        ]
+        self.results["cloudwatch_dashboards"] = [
+            {"DashboardName": name} for name in ["prod-overview", "security-ops"]
+        ]
+        self.results["macie_session"] = {"status": "ENABLED", "findingPublishingFrequency": "FIFTEEN_MINUTES"}
+        scoped_pol = '{"Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":"*"}]}'
+        open_pol = '{"Statement":[{"Effect":"Allow","Principal":"*","Action":"SNS:Publish"}]}'
+        self.results["sns_topics"] = [
+            {"TopicArn": _fake_arn("sns", "security-alerts"), "Policy": scoped_pol,
+             "KmsMasterKeyId": "alias/aws/sns"},
+            {"TopicArn": _fake_arn("sns", "public-notifications"), "Policy": open_pol},
+        ]
+        self.results["sqs_queues"] = [
+            {"QueueUrl": "https://sqs.us-east-1.amazonaws.com/123456789012/prod-jobs",
+             "QueueArn": _fake_arn("sqs", "prod-jobs"), "Policy": scoped_pol,
+             "KmsMasterKeyId": "alias/aws/sqs", "SqsManagedSseEnabled": "false"},
+            {"QueueUrl": "https://sqs.us-east-1.amazonaws.com/123456789012/legacy-queue",
+             "QueueArn": _fake_arn("sqs", "legacy-queue"),
+             "Policy": open_pol.replace("SNS:Publish", "SQS:SendMessage"),
+             "SqsManagedSseEnabled": "false"},
+        ]
 
     def _mock_vulnerability(self):
         self.results["inspector_findings"] = [
@@ -257,6 +454,17 @@ class MockCollector(BaseCollector):
              "FailedCount": 0, "NotApplicableCount": 12,
              "OperationEndTime": "2026-04-22T03:00:00Z", "Operation": "Scan"}
             for i, missing in enumerate([0, 0, 2, 0, 1])
+        ]
+        self.results["ssm_patch_baselines"] = [
+            {"BaselineId": "pb-0abc1234", "BaselineName": "prod-linux-baseline",
+             "OperatingSystem": "AMAZON_LINUX_2", "DefaultBaseline": True},
+        ]
+        ecr_open = '{"Statement":[{"Effect":"Allow","Principal":"*","Action":"ecr:BatchGetImage"}]}'
+        self.results["ecr_repositories"] = [
+            {"repositoryName": name, "imageScanningConfiguration": {"scanOnPush": scan},
+             "images": [], "policy": pol}
+            for name, scan, pol in [
+                ("api", True, None), ("worker", True, None), ("legacy-app", False, ecr_open)]
         ]
 
     def _mock_backup(self):
@@ -279,6 +487,349 @@ class MockCollector(BaseCollector):
              "BackupRetentionPeriod": 35,
              "PreferredBackupWindow": "02:00-03:00",
              "DeletionProtection": True, "MultiAZ": True}
+        ]
+        self.results["dlm_lifecycle_policies"] = [
+            {"PolicyId": "policy-0abc1234", "State": "ENABLED",
+             "Description": "Daily EBS snapshot policy"},
+        ]
+        self.results["backup_jobs"] = [
+            {"BackupJobId": f"job-{i:08x}", "State": state, "ResourceType": rtype,
+             "BackupSizeInBytes": random.randint(10**8, 10**11)}
+            for i, (state, rtype) in enumerate([
+                ("COMPLETED", "EBS"), ("COMPLETED", "RDS"), ("RUNNING", "EFS"),
+            ])
+        ]
+
+
+    def _gcp_iam(self):
+        self.results["service_accounts"] = [
+            {"email": f"{name}@my-demo-project.iam.gserviceaccount.com",
+             "display_name": name, "disabled": False,
+             "keys": ([{"name": "key-1", "key_type": "USER_MANAGED"}] if user_key else [])}
+            for name, user_key in [
+                ("deploy-sa", True), ("monitoring-sa", False),
+                ("workload-sa", False), ("legacy-sa", True),
+            ]
+        ]
+        self.results["iam_policy_bindings"] = [
+            {"role": "roles/owner", "members": ["user:admin@acme.com"]},
+            {"role": "roles/editor", "members": ["serviceAccount:deploy-sa@my-demo-project.iam.gserviceaccount.com"]},
+            {"role": "roles/viewer", "members": ["group:auditors@acme.com"]},
+        ]
+        self.results["custom_roles"] = [
+            {"name": "projects/my-demo-project/roles/deployer", "title": "Deployer",
+             "included_permissions": ["compute.instances.get", "compute.instances.list"]},
+        ]
+
+    def _gcp_network(self):
+        self.results["vpc_networks"] = [
+            {"name": "prod-vpc", "auto_create_subnetworks": False, "routing_config": "REGIONAL"},
+            {"name": "staging-vpc", "auto_create_subnetworks": False, "routing_config": "REGIONAL"},
+        ]
+        self.results["firewall_rules"] = [
+            {"name": "allow-ssh-world", "network": "prod-vpc", "direction": "INGRESS",
+             "disabled": False, "source_ranges": ["0.0.0.0/0"],
+             "allowed": [{"ip_protocol": "tcp", "ports": ["22"]}]},
+            {"name": "allow-internal", "network": "prod-vpc", "direction": "INGRESS",
+             "disabled": False, "source_ranges": ["10.0.0.0/8"],
+             "allowed": [{"ip_protocol": "tcp", "ports": ["443"]}]},
+            {"name": "old-rule", "network": "staging-vpc", "direction": "INGRESS",
+             "disabled": True, "source_ranges": ["0.0.0.0/0"],
+             "allowed": [{"ip_protocol": "tcp", "ports": ["3389"]}]},
+        ]
+        self.results["subnets"] = [
+            {"name": name, "region": f"projects/p/regions/{region}", "ip_cidr_range": cidr,
+             "enable_flow_logs": flow}
+            for name, region, cidr, flow in [
+                ("prod-subnet", "us-central1", "10.0.1.0/24", True),
+                ("staging-subnet", "us-central1", "10.0.2.0/24", False),
+            ]
+        ]
+        self.results["forwarding_rules"] = [
+            {"name": "prod-lb", "region": "us-central1", "ip_address": "34.1.2.3"},
+        ]
+
+    def _gcp_storage(self):
+        self.results["gcs_buckets"] = [
+            {"name": name, "location": "US", "storage_class": "STANDARD",
+             "versioning_enabled": ver, "default_kms_key": kms}
+            for name, ver, kms in [
+                ("prod-assets", True, "projects/p/locations/us/keyRings/r/cryptoKeys/gcs"),
+                ("prod-backups", True, "projects/p/locations/us/keyRings/r/cryptoKeys/gcs"),
+                ("staging-uploads", False, None),
+            ]
+        ]
+        self.results["cloud_sql_instances"] = [
+            {"name": "prod-mysql",
+             "settings": {"ipConfiguration": {"requireSsl": True, "ipv4Enabled": True,
+                                              "authorizedNetworks": [{"value": "10.0.0.0/8"}]}}},
+            {"name": "legacy-postgres",
+             "settings": {"ipConfiguration": {"requireSsl": False, "ipv4Enabled": True,
+                                              "authorizedNetworks": [{"value": "0.0.0.0/0"}]}}},
+        ]
+
+    def _gcp_compute(self):
+        self.results["gce_instances"] = [
+            {"name": name, "zone": "us-central1-a", "status": "RUNNING",
+             "service_accounts": [{"email": sa, "scopes": ["cloud-platform"]}],
+             "shielded_instance_config": {"enable_secure_boot": sb, "enable_vtpm": sb,
+                                          "enable_integrity_monitoring": sb},
+             "metadata_items": ({"enable-oslogin": "TRUE", "block-project-ssh-keys": "TRUE"}
+                                if sb else {})}
+            for name, sa, sb in [
+                ("prod-web-01", "web-sa@my-demo-project.iam.gserviceaccount.com", True),
+                ("prod-app-01", "app-sa@my-demo-project.iam.gserviceaccount.com", True),
+                ("legacy-vm", "123456-compute@developer.gserviceaccount.com", False),
+            ]
+        ]
+        self.results["compute_disks"] = [
+            {"name": name, "zone": "us-central1-a", "size_gb": 100, "status": "READY",
+             "kms_key": kms}
+            for name, kms in [
+                ("prod-disk-1", "projects/p/locations/us/keyRings/r/cryptoKeys/disk"),
+                ("prod-disk-2", "projects/p/locations/us/keyRings/r/cryptoKeys/disk"),
+                ("legacy-disk", None),
+            ]
+        ]
+        self.results["gke_clusters"] = [
+            {"name": "prod-gke", "location": "us-central1", "status": "RUNNING",
+             "kubernetes_version": "1.29", "node_count": 6,
+             "private_cluster_config": {"enable_private_nodes": True, "enable_private_endpoint": False},
+             "workload_identity_config": {"workload_pool": "my-demo-project.svc.id.goog"},
+             "network_policy": {"enabled": True},
+             "legacy_abac": {"enabled": False},
+             "release_channel": "REGULAR"},
+            {"name": "legacy-gke", "location": "us-central1", "status": "RUNNING",
+             "kubernetes_version": "1.24", "node_count": 3,
+             "private_cluster_config": {"enable_private_nodes": False, "enable_private_endpoint": False},
+             "workload_identity_config": {"workload_pool": None},
+             "network_policy": {"enabled": False},
+             "legacy_abac": {"enabled": True},
+             "release_channel": None},
+        ]
+
+    def _gcp_logging(self):
+        self.results["log_sinks"] = [
+            {"name": "audit-sink", "destination": "storage.googleapis.com/audit-logs",
+             "filter": "logName:cloudaudit", "disabled": False},
+            {"name": "old-sink", "destination": "bigquery.googleapis.com/datasets/old",
+             "filter": "", "disabled": True},
+        ]
+        self.results["log_buckets"] = [
+            {"name": "_Default", "retention_days": 400, "locked": False, "lifecycle_state": "ACTIVE"},
+            {"name": "short-term", "retention_days": 30, "locked": False, "lifecycle_state": "ACTIVE"},
+        ]
+        self.results["log_metrics"] = [
+            {"name": "iam-policy-changes", "description": "IAM changes", "filter": "protoPayload.methodName:SetIamPolicy"},
+        ]
+
+    def _gcp_encryption(self):
+        self.results["kms_key_rings"] = [
+            {"name": "projects/p/locations/us/keyRings/prod", "location": "us"},
+        ]
+        self.results["kms_keys"] = [
+            {"name": f"projects/p/locations/us/keyRings/prod/cryptoKeys/{name}",
+             "purpose": "ENCRYPT_DECRYPT", "rotation_period": rot}
+            for name, rot in [
+                ("gcs-key", "7776000s"), ("disk-key", "7776000s"), ("legacy-key", None),
+            ]
+        ]
+
+    def _gcp_monitoring(self):
+        self.results["alert_policies"] = [
+            {"name": "projects/p/alertPolicies/1", "display_name": "High CPU", "enabled": True,
+             "conditions": [{"display_name": "CPU > 90%"}], "notification_channels": ["chan-1"]},
+        ]
+        self.results["notification_channels"] = [
+            {"name": "projects/p/notificationChannels/1", "display_name": "SecOps Email",
+             "type": "email", "enabled": True, "verification_status": "VERIFIED"},
+        ]
+        self.results["scc_findings"] = [
+            {"name": "finding-1", "category": "PUBLIC_BUCKET_ACL", "severity": "MEDIUM",
+             "state": "ACTIVE", "resource_name": "//storage.googleapis.com/staging-uploads",
+             "description": "Bucket is publicly accessible"},
+            {"name": "finding-2", "category": "OPEN_FIREWALL", "severity": "HIGH",
+             "state": "ACTIVE", "resource_name": "//compute.googleapis.com/firewalls/allow-ssh-world",
+             "description": "Firewall allows SSH from 0.0.0.0/0"},
+        ]
+
+    def _gcp_vulnerability(self):
+        self.results["vulnerability_findings"] = [
+            {"severity": sev, "resource_name": res, "description": desc}
+            for sev, res, desc in [
+                ("HIGH", "gce: legacy-vm", "OS package openssl has known CVE-2024-1234"),
+                ("MEDIUM", "gke: prod-gke", "Node image out of date"),
+            ]
+        ]
+        self.results["misconfiguration_findings"] = [
+            {"severity": "MEDIUM", "category": "PUBLIC_IP_ADDRESS", "resource_name": "gce: legacy-vm"},
+        ]
+
+    def _gcp_backup(self):
+        self.results["disk_snapshots"] = [
+            {"name": f"snapshot-{i}", "status": "READY", "disk_size_gb": 100,
+             "source_disk": f"prod-disk-{i}"}
+            for i in range(1, 4)
+        ]
+        self.results["snapshot_schedules"] = [
+            {"name": "daily-schedule", "region": "us-central1", "status": "READY",
+             "snapshot_schedule": "0 2 * * *"},
+        ]
+        self.results["cloud_sql_backup_configs"] = [
+            {"name": "prod-mysql", "database_version": "MYSQL_8_0",
+             "backup_enabled": True, "point_in_time_recovery": True},
+            {"name": "legacy-postgres", "database_version": "POSTGRES_13",
+             "backup_enabled": False, "point_in_time_recovery": False},
+        ]
+
+
+    def _azure_iam(self):
+        self.results["role_assignments"] = [
+            {"id": f"/subscriptions/s/ra/{i}", "name": f"ra-{i}",
+             "role_definition_id": role, "principal_id": f"pid-{i}",
+             "principal_type": ptype, "scope": "/subscriptions/s"}
+            for i, (role, ptype) in enumerate([
+                ("Owner", "User"), ("Contributor", "ServicePrincipal"),
+                ("Reader", "Group"), ("Contributor", "User"),
+            ])
+        ]
+        self.results["role_definitions"] = [
+            {"id": "/rd/owner", "name": "owner", "role_name": "Owner",
+             "role_type": "BuiltInRole", "permissions": [{"actions": ["*"]}]},
+        ]
+
+    def _azure_network(self):
+        self.results["virtual_networks"] = [
+            {"name": "prod-vnet", "location": "eastus", "address_space": ["10.0.0.0/16"],
+             "subnets": ["web", "app", "db"]},
+        ]
+        self.results["network_security_groups"] = [
+            {"name": "web-nsg", "location": "eastus", "security_rules": [
+                {"name": "allow-https", "protocol": "Tcp", "destination_port_range": "443",
+                 "source_address_prefix": "Internet", "access": "Allow", "direction": "Inbound",
+                 "priority": 100},
+            ]},
+            {"name": "mgmt-nsg", "location": "eastus", "security_rules": [
+                {"name": "allow-rdp", "protocol": "Tcp", "destination_port_range": "3389",
+                 "source_address_prefix": "Internet", "access": "Allow", "direction": "Inbound",
+                 "priority": 100},
+            ]},
+        ]
+        self.results["load_balancers"] = [
+            {"name": "prod-lb", "location": "eastus"},
+        ]
+
+    def _azure_storage(self):
+        self.results["storage_accounts"] = [
+            {"name": name, "location": "eastus", "kind": "StorageV2",
+             "https_only": https, "minimum_tls_version": tls,
+             "allow_blob_public_access": pub,
+             "network_rule_set": {"default_action": net}}
+            for name, https, tls, pub, net in [
+                ("prodassets", True, "TLS1_2", False, "Deny"),
+                ("prodbackups", True, "TLS1_2", False, "Deny"),
+                ("legacypublic", False, "TLS1_0", True, "Allow"),
+            ]
+        ]
+        self.results["managed_disks"] = [
+            {"name": name, "location": "eastus", "disk_size_gb": 128,
+             "encryption_type": enc, "disk_state": "Attached"}
+            for name, enc in [
+                ("prod-os-disk", "EncryptionAtRestWithPlatformKey"),
+                ("prod-data-disk", "EncryptionAtRestWithCustomerKey"),
+                ("legacy-disk", None),
+            ]
+        ]
+
+    def _azure_compute(self):
+        self.results["virtual_machines"] = [
+            {"name": name, "location": "eastus", "vm_size": "Standard_D2s_v3",
+             "os_type": "Linux", "identity": ident, "zones": ["1"]}
+            for name, ident in [
+                ("prod-web-01", "SystemAssigned"),
+                ("prod-app-01", "SystemAssigned"),
+                ("legacy-vm", None),
+            ]
+        ]
+        self.results["vm_scale_sets"] = [
+            {"name": "prod-vmss", "location": "eastus", "sku": "Standard_D2s_v3", "capacity": 4},
+        ]
+        self.results["aks_clusters"] = [
+            {"name": "prod-aks", "location": "eastus", "kubernetes_version": "1.29",
+             "enable_rbac": True,
+             "api_server_access_profile": {"enable_private_cluster": True},
+             "network_profile": {"network_policy": "azure", "network_plugin": "azure"}},
+            {"name": "legacy-aks", "location": "eastus", "kubernetes_version": "1.25",
+             "enable_rbac": False,
+             "api_server_access_profile": {"enable_private_cluster": False},
+             "network_profile": {"network_policy": None, "network_plugin": "kubenet"}},
+        ]
+
+    def _azure_logging(self):
+        self.results["diagnostic_settings"] = [
+            {"name": "sub-diagnostics", "workspace_id": "/workspaces/prod-law",
+             "logs": [{"category": "Administrative", "enabled": True},
+                      {"category": "Security", "enabled": True}]},
+        ]
+        self.results["log_profiles"] = [
+            {"name": "default", "locations": ["global"], "categories": ["Write", "Delete", "Action"],
+             "retention_policy": {"enabled": True, "days": 365}},
+        ]
+
+    def _azure_encryption(self):
+        self.results["key_vaults"] = [
+            {"name": name, "location": "eastus", "sku": "premium",
+             "soft_delete_enabled": sd, "purge_protection_enabled": pp}
+            for name, sd, pp in [
+                ("prod-kv", True, True),
+                ("shared-kv", True, False),
+            ]
+        ]
+
+    def _azure_monitoring(self):
+        self.results["metric_alerts"] = [
+            {"name": "high-cpu", "location": "global", "severity": 2, "enabled": True,
+             "scopes": ["/subscriptions/s"]},
+        ]
+        self.results["action_groups"] = [
+            {"name": "secops", "location": "global", "enabled": True,
+             "email_receivers": 2, "sms_receivers": 0, "webhook_receivers": 1},
+        ]
+        self.results["defender_pricings"] = [
+            {"name": name, "pricing_tier": tier}
+            for name, tier in [
+                ("VirtualMachines", "Standard"), ("StorageAccounts", "Standard"),
+                ("KeyVaults", "Free"), ("Containers", "Free"),
+            ]
+        ]
+
+    def _azure_vulnerability(self):
+        self.results["defender_assessments"] = [
+            {"name": f"assess-{i}", "display_name": dn, "status": status, "severity": sev}
+            for i, (dn, status, sev) in enumerate([
+                ("Machines should have vulnerability findings resolved", "Unhealthy", "High"),
+                ("Storage accounts should restrict network access", "Unhealthy", "Medium"),
+                ("MFA should be enabled on accounts", "Healthy", "High"),
+            ])
+        ]
+        self.results["secure_scores"] = [
+            {"name": "ascScore", "display_name": "ASC score", "score_percentage": 68.0,
+             "current_score": 34.0, "max_score": 50.0},
+        ]
+        self.results["security_alerts"] = [
+            {"name": "alert-1", "alert_type": "SuspiciousPowerShell", "severity": "High",
+             "status": "Active", "compromised_entity": "prod-web-01"},
+            {"name": "alert-2", "alert_type": "AnomalousLogin", "severity": "Medium",
+             "status": "Active", "compromised_entity": "legacy-vm"},
+        ]
+
+    def _azure_backup(self):
+        self.results["recovery_services_vaults"] = [
+            {"name": "prod-rsv", "location": "eastus", "sku": "Standard",
+             "provisioning_state": "Succeeded"},
+        ]
+        self.results["backup_policies"] = [
+            {"name": "DefaultPolicy", "properties": {"backupManagementType": "AzureIaasVM"}},
         ]
 
 

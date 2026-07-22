@@ -19,7 +19,6 @@ class AzureIAMCollector(BaseCollector):
         try:
             auth_client = AuthorizationManagementClient(self.credential, self.subscription_id)
 
-            # Role assignments
             try:
                 assignments = list(auth_client.role_assignments.list_for_subscription())
                 self.results["role_assignments"] = [
@@ -36,7 +35,6 @@ class AzureIAMCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "role_assignments", "error": str(e)})
 
-            # Role definitions
             try:
                 role_defs = list(auth_client.role_definitions.list(
                     scope=f"/subscriptions/{self.subscription_id}"
@@ -62,6 +60,20 @@ class AzureIAMCollector(BaseCollector):
                 ]
             except Exception as e:
                 self.errors.append({"action": "role_definitions", "error": str(e)})
+
+            try:
+                self.results["deny_assignments"] = [
+                    d.as_dict() for d in auth_client.deny_assignments.list_for_subscription()
+                ]
+            except Exception as e:
+                self.errors.append({"action": "deny_assignments", "error": str(e)})
+
+            try:
+                self.results["classic_administrators"] = [
+                    c.as_dict() for c in auth_client.classic_administrators.list()
+                ]
+            except Exception as e:
+                self.errors.append({"action": "classic_administrators", "error": str(e)})
 
         except Exception as e:
             self.errors.append({"action": "azure_iam_init", "error": str(e)})

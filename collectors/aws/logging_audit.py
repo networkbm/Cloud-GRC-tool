@@ -14,13 +14,11 @@ class AWSLoggingCollector(BaseCollector):
         logs = self.session.client("logs")
         config = self.session.client("config")
 
-        # CloudTrail trails
         try:
             trails = cloudtrail.describe_trails(includeShadowTrails=True)
             trail_details = []
             for trail in trails["trailList"]:
                 detail = dict(trail)
-                # Trail status
                 try:
                     status = cloudtrail.get_trail_status(Name=trail["TrailARN"])
                     detail["status"] = {
@@ -31,7 +29,6 @@ class AWSLoggingCollector(BaseCollector):
                 except ClientError:
                     detail["status"] = None
 
-                # Event selectors
                 try:
                     selectors = cloudtrail.get_event_selectors(TrailName=trail["TrailARN"])
                     detail["event_selectors"] = selectors.get("EventSelectors", [])
@@ -43,7 +40,6 @@ class AWSLoggingCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "describe_trails", "error": str(e)})
 
-        # CloudWatch log groups
         try:
             log_groups = []
             paginator = logs.get_paginator("describe_log_groups")
@@ -53,21 +49,18 @@ class AWSLoggingCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "describe_log_groups", "error": str(e)})
 
-        # AWS Config recorders
         try:
             recorders = config.describe_configuration_recorders()
             self.results["config_recorders"] = recorders["ConfigurationRecorders"]
         except ClientError as e:
             self.errors.append({"action": "describe_configuration_recorders", "error": str(e)})
 
-        # AWS Config recorder status
         try:
             status = config.describe_configuration_recorder_status()
             self.results["config_recorder_status"] = status["ConfigurationRecordersStatus"]
         except ClientError as e:
             self.errors.append({"action": "config_recorder_status", "error": str(e)})
 
-        # AWS Config rules
         try:
             rules = []
             paginator = config.get_paginator("describe_config_rules")
@@ -77,11 +70,29 @@ class AWSLoggingCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "describe_config_rules", "error": str(e)})
 
-        # AWS Config delivery channels
         try:
             channels = config.describe_delivery_channels()
             self.results["config_delivery_channels"] = channels["DeliveryChannels"]
         except ClientError as e:
             self.errors.append({"action": "describe_delivery_channels", "error": str(e)})
+
+        try:
+            self.results["config_aggregators"] = config.describe_configuration_aggregators()["ConfigurationAggregators"]
+        except ClientError as e:
+            self.errors.append({"action": "describe_configuration_aggregators", "error": str(e)})
+
+        try:
+            self.results["cloudtrail_event_data_stores"] = cloudtrail.list_event_data_stores()["EventDataStores"]
+        except ClientError as e:
+            self.errors.append({"action": "list_event_data_stores", "error": str(e)})
+
+        try:
+            filters = []
+            paginator = logs.get_paginator("describe_metric_filters")
+            for page in paginator.paginate():
+                filters.extend(page["metricFilters"])
+            self.results["log_metric_filters"] = filters
+        except ClientError as e:
+            self.errors.append({"action": "describe_metric_filters", "error": str(e)})
 
         return self.results

@@ -19,7 +19,6 @@ class GCPComputeCollector(BaseCollector):
             instances_client = compute_v1.InstancesClient(credentials=self.credentials)
             clusters_client = container_v1.ClusterManagerClient(credentials=self.credentials)
 
-            # GCE instances (aggregated across zones)
             try:
                 instances = []
                 for zone, instance_list in instances_client.aggregated_list(project=self.project_id):
@@ -47,7 +46,6 @@ class GCPComputeCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "gce_instances", "error": str(e)})
 
-            # GKE clusters
             try:
                 parent = f"projects/{self.project_id}/locations/-"
                 response = clusters_client.list_clusters(parent=parent)
@@ -67,11 +65,59 @@ class GCPComputeCollector(BaseCollector):
                         "workload_identity_config": {
                             "workload_pool": c.workload_identity_config.workload_pool if c.workload_identity_config else None,
                         },
+                        "network_policy": {
+                            "enabled": c.network_policy.enabled if c.network_policy else None,
+                        },
+                        "legacy_abac": {
+                            "enabled": c.legacy_abac.enabled if c.legacy_abac else None,
+                        },
+                        "master_authorized_networks_config": {
+                            "enabled": c.master_authorized_networks_config.enabled if c.master_authorized_networks_config else None,
+                        },
+                        "release_channel": (
+                            container_v1.ReleaseChannel.Channel(c.release_channel.channel).name
+                            if c.release_channel else None
+                        ),
+                        "database_encryption": (
+                            container_v1.DatabaseEncryption.State(c.database_encryption.state).name
+                            if c.database_encryption else None
+                        ),
                     }
                     for c in response.clusters
                 ]
             except Exception as e:
                 self.errors.append({"action": "gke_clusters", "error": str(e)})
+
+            try:
+                disks_client = compute_v1.DisksClient(credentials=self.credentials)
+                disks = []
+                for zone, scoped in disks_client.aggregated_list(project=self.project_id):
+                    for d in scoped.disks:
+                        disks.append({
+                            "name": d.name, "zone": zone, "size_gb": d.size_gb, "status": d.status,
+                            "kms_key": d.disk_encryption_key.kms_key_name if d.disk_encryption_key else None,
+                        })
+                self.results["compute_disks"] = disks
+            except Exception as e:
+                self.errors.append({"action": "compute_disks", "error": str(e)})
+
+            try:
+                images_client = compute_v1.ImagesClient(credentials=self.credentials)
+                self.results["compute_images"] = [
+                    {"name": i.name, "status": i.status, "family": i.family}
+                    for i in images_client.list(project=self.project_id)
+                ]
+            except Exception as e:
+                self.errors.append({"action": "compute_images", "error": str(e)})
+
+            try:
+                tmpl_client = compute_v1.InstanceTemplatesClient(credentials=self.credentials)
+                self.results["instance_templates"] = [
+                    {"name": t.name, "description": t.description}
+                    for t in tmpl_client.list(project=self.project_id)
+                ]
+            except Exception as e:
+                self.errors.append({"action": "instance_templates", "error": str(e)})
 
         except Exception as e:
             self.errors.append({"action": "gcp_compute_init", "error": str(e)})

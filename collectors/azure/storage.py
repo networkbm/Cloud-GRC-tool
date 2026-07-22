@@ -20,7 +20,6 @@ class AzureStorageCollector(BaseCollector):
             storage_client = StorageManagementClient(self.credential, self.subscription_id)
             compute_client = ComputeManagementClient(self.credential, self.subscription_id)
 
-            # Storage accounts
             try:
                 accounts = list(storage_client.storage_accounts.list())
                 self.results["storage_accounts"] = [
@@ -45,7 +44,6 @@ class AzureStorageCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "storage_accounts", "error": str(e)})
 
-            # Managed disks
             try:
                 disks = list(compute_client.disks.list())
                 self.results["managed_disks"] = [
@@ -60,6 +58,20 @@ class AzureStorageCollector(BaseCollector):
                 ]
             except Exception as e:
                 self.errors.append({"action": "managed_disks", "error": str(e)})
+
+            try:
+                sql_client = SqlManagementClient(self.credential, self.subscription_id)
+                servers = list(sql_client.servers.list())
+                self.results["sql_servers"] = [s.as_dict() for s in servers]
+
+                databases = []
+                for srv in servers:
+                    rg = srv.id.split("/")[4]
+                    for db in sql_client.databases.list_by_server(rg, srv.name):
+                        databases.append(db.as_dict())
+                self.results["sql_databases"] = databases
+            except Exception as e:
+                self.errors.append({"action": "sql_servers", "error": str(e)})
 
         except Exception as e:
             self.errors.append({"action": "azure_storage_init", "error": str(e)})

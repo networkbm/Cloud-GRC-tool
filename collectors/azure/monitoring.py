@@ -18,7 +18,6 @@ class AzureMonitoringCollector(BaseCollector):
         try:
             monitor_client = MonitorManagementClient(self.credential, self.subscription_id)
 
-            # Metric alert rules
             try:
                 alerts = list(monitor_client.metric_alerts.list_by_subscription())
                 self.results["metric_alerts"] = [
@@ -36,7 +35,6 @@ class AzureMonitoringCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "metric_alerts", "error": str(e)})
 
-            # Activity log alerts
             try:
                 activity_alerts = list(monitor_client.activity_log_alerts.list_by_subscription_id())
                 self.results["activity_log_alerts"] = [
@@ -51,7 +49,6 @@ class AzureMonitoringCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "activity_log_alerts", "error": str(e)})
 
-            # Action groups
             try:
                 action_groups = list(monitor_client.action_groups.list_by_subscription_id())
                 self.results["action_groups"] = [
@@ -67,6 +64,21 @@ class AzureMonitoringCollector(BaseCollector):
                 ]
             except Exception as e:
                 self.errors.append({"action": "action_groups", "error": str(e)})
+
+            try:
+                security_client = SecurityCenter(self.credential, self.subscription_id)
+                self.results["defender_pricings"] = [
+                    p.as_dict() for p in security_client.pricings.list().value
+                ]
+            except Exception as e:
+                self.errors.append({"action": "defender_pricings", "error": str(e)})
+
+            try:
+                self.results["security_auto_provisioning"] = [
+                    s.as_dict() for s in security_client.auto_provisioning_settings.list()
+                ]
+            except Exception as e:
+                self.errors.append({"action": "auto_provisioning_settings", "error": str(e)})
 
         except Exception as e:
             self.errors.append({"action": "azure_monitoring_init", "error": str(e)})

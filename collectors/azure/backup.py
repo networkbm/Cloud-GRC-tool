@@ -18,7 +18,6 @@ class AzureBackupCollector(BaseCollector):
         try:
             rs_client = RecoveryServicesClient(self.credential, self.subscription_id)
 
-            # Recovery Services vaults
             try:
                 vaults = list(rs_client.vaults.list_by_subscription_id())
                 self.results["recovery_services_vaults"] = [
@@ -32,6 +31,27 @@ class AzureBackupCollector(BaseCollector):
                 ]
             except Exception as e:
                 self.errors.append({"action": "recovery_services_vaults", "error": str(e)})
+
+            try:
+                backup_client = RecoveryServicesBackupClient(self.credential, self.subscription_id)
+                policies = []
+                protected_items = []
+                for v in rs_client.vaults.list_by_subscription_id():
+                    rg = v.id.split("/")[4]
+                    try:
+                        for p in backup_client.backup_policies.list(v.name, rg):
+                            policies.append(p.as_dict())
+                    except Exception:
+                        pass
+                    try:
+                        for i in backup_client.backup_protected_items.list(v.name, rg):
+                            protected_items.append(i.as_dict())
+                    except Exception:
+                        pass
+                self.results["backup_policies"] = policies
+                self.results["backup_protected_items"] = protected_items
+            except Exception as e:
+                self.errors.append({"action": "backup_policies", "error": str(e)})
 
         except Exception as e:
             self.errors.append({"action": "azure_backup_init", "error": str(e)})

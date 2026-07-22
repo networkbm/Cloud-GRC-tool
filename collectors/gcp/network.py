@@ -20,7 +20,6 @@ class GCPNetworkCollector(BaseCollector):
             subnets_client = compute_v1.SubnetworksClient(credentials=self.credentials)
             routers_client = compute_v1.RoutersClient(credentials=self.credentials)
 
-            # VPC networks
             try:
                 networks = list(networks_client.list(project=self.project_id))
                 self.results["vpc_networks"] = [
@@ -37,7 +36,6 @@ class GCPNetworkCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "vpc_networks", "error": str(e)})
 
-            # Firewall rules
             try:
                 firewalls = list(firewalls_client.list(project=self.project_id))
                 self.results["firewall_rules"] = [
@@ -57,7 +55,6 @@ class GCPNetworkCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "firewall_rules", "error": str(e)})
 
-            # Subnets (aggregated across regions)
             try:
                 subnets = []
                 for item in subnets_client.aggregated_list(project=self.project_id):
@@ -74,6 +71,56 @@ class GCPNetworkCollector(BaseCollector):
                 self.results["subnets"] = subnets
             except Exception as e:
                 self.errors.append({"action": "subnets", "error": str(e)})
+
+            try:
+                routers = []
+                for region, scoped in routers_client.aggregated_list(project=self.project_id):
+                    for r in scoped.routers:
+                        routers.append({"name": r.name, "region": region, "network": r.network})
+                self.results["cloud_routers"] = routers
+            except Exception as e:
+                self.errors.append({"action": "cloud_routers", "error": str(e)})
+
+            try:
+                addresses_client = compute_v1.AddressesClient(credentials=self.credentials)
+                addresses = []
+                for region, scoped in addresses_client.aggregated_list(project=self.project_id):
+                    for a in scoped.addresses:
+                        addresses.append({"name": a.name, "region": region,
+                                          "address": a.address, "status": a.status})
+                self.results["reserved_addresses"] = addresses
+            except Exception as e:
+                self.errors.append({"action": "reserved_addresses", "error": str(e)})
+
+            try:
+                fr_client = compute_v1.ForwardingRulesClient(credentials=self.credentials)
+                rules = []
+                for region, scoped in fr_client.aggregated_list(project=self.project_id):
+                    for f in scoped.forwarding_rules:
+                        rules.append({"name": f.name, "region": region,
+                                      "ip_address": f.I_p_address, "load_balancing_scheme": f.load_balancing_scheme})
+                self.results["forwarding_rules"] = rules
+            except Exception as e:
+                self.errors.append({"action": "forwarding_rules", "error": str(e)})
+
+            try:
+                bs_client = compute_v1.BackendServicesClient(credentials=self.credentials)
+                self.results["backend_services"] = [
+                    {"name": b.name, "protocol": b.protocol, "enable_cdn": b.enable_c_d_n}
+                    for b in bs_client.list(project=self.project_id)
+                ]
+            except Exception as e:
+                self.errors.append({"action": "backend_services", "error": str(e)})
+
+            try:
+                ssl_client = compute_v1.SslCertificatesClient(credentials=self.credentials)
+                certs = []
+                for region, scoped in ssl_client.aggregated_list(project=self.project_id):
+                    for c in scoped.ssl_certificates:
+                        certs.append({"name": c.name, "region": region, "type": c.type_})
+                self.results["ssl_certificates"] = certs
+            except Exception as e:
+                self.errors.append({"action": "ssl_certificates", "error": str(e)})
 
         except Exception as e:
             self.errors.append({"action": "gcp_network_init", "error": str(e)})

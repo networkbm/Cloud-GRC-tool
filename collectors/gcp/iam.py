@@ -20,7 +20,6 @@ class GCPIAMCollector(BaseCollector):
             iam_client = iam_admin_v1.IAMClient(credentials=self.credentials)
             rm_client = resourcemanager_v3.ProjectsClient(credentials=self.credentials)
 
-            # Service accounts
             try:
                 parent = f"projects/{self.project_id}"
                 service_accounts = list(iam_client.list_service_accounts(name=parent))
@@ -33,7 +32,6 @@ class GCPIAMCollector(BaseCollector):
                         "disabled": sa.disabled,
                         "description": sa.description,
                     }
-                    # Service account keys
                     try:
                         keys = list(iam_client.list_service_account_keys(name=sa.name))
                         detail["keys"] = [
@@ -53,7 +51,6 @@ class GCPIAMCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "service_accounts", "error": str(e)})
 
-            # Project IAM policy
             try:
                 project = rm_client.get_project(name=f"projects/{self.project_id}")
                 policy = rm_client.get_iam_policy(resource=f"projects/{self.project_id}")
@@ -67,7 +64,6 @@ class GCPIAMCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "iam_policy", "error": str(e)})
 
-            # Custom roles
             try:
                 roles = list(iam_client.list_roles(
                     request=iam_admin_v1.ListRolesRequest(parent=f"projects/{self.project_id}")

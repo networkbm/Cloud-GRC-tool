@@ -22,7 +22,6 @@ class GCPMonitoringCollector(BaseCollector):
 
             name = f"projects/{self.project_id}"
 
-            # Alert policies
             try:
                 policies = list(monitoring_client.list_alert_policies(name=name))
                 self.results["alert_policies"] = [
@@ -41,7 +40,6 @@ class GCPMonitoringCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "alert_policies", "error": str(e)})
 
-            # Notification channels
             try:
                 channels = list(notification_client.list_notification_channels(name=name))
                 self.results["notification_channels"] = [
@@ -58,7 +56,6 @@ class GCPMonitoringCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "notification_channels", "error": str(e)})
 
-            # SCC findings
             try:
                 org_name = f"projects/{self.project_id}"
                 findings = []
@@ -82,6 +79,16 @@ class GCPMonitoringCollector(BaseCollector):
                 self.results["scc_findings"] = findings
             except Exception as e:
                 self.errors.append({"action": "scc_findings", "error": str(e)})
+
+            try:
+                uptime_client = monitoring_v3.UptimeCheckServiceClient(credentials=self.credentials)
+                checks = list(uptime_client.list_uptime_check_configs(parent=name))
+                self.results["uptime_checks"] = [
+                    {"name": c.name, "display_name": c.display_name}
+                    for c in checks
+                ]
+            except Exception as e:
+                self.errors.append({"action": "uptime_checks", "error": str(e)})
 
         except Exception as e:
             self.errors.append({"action": "gcp_monitoring_init", "error": str(e)})

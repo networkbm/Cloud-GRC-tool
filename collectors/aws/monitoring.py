@@ -15,8 +15,9 @@ class AWSMonitoringCollector(BaseCollector):
         events = self.session.client("events")
         guardduty = self.session.client("guardduty")
         securityhub = self.session.client("securityhub")
+        macie = self.session.client("macie2")
+        sqs = self.session.client("sqs")
 
-        # CloudWatch alarms
         try:
             alarms = []
             paginator = cloudwatch.get_paginator("describe_alarms")
@@ -26,17 +27,44 @@ class AWSMonitoringCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "describe_alarms", "error": str(e)})
 
-        # SNS topics
         try:
             topics = []
             paginator = sns.get_paginator("list_topics")
             for page in paginator.paginate():
                 topics.extend(page["Topics"])
+            for t in topics:
+                try:
+                    attrs = sns.get_topic_attributes(TopicArn=t["TopicArn"])["Attributes"]
+                    t["Policy"] = attrs.get("Policy")
+                    t["KmsMasterKeyId"] = attrs.get("KmsMasterKeyId")
+                except ClientError:
+                    t["Policy"] = None
             self.results["sns_topics"] = topics
         except ClientError as e:
             self.errors.append({"action": "list_topics", "error": str(e)})
 
-        # EventBridge rules
+        try:
+            queues = []
+            for url in sqs.list_queues().get("QueueUrls", []):
+                q = {"QueueUrl": url}
+                try:
+                    attrs = sqs.get_queue_attributes(
+                        QueueUrl=url,
+                        AttributeNames=["Policy", "QueueArn", "KmsMasterKeyId", "SqsManagedSseEnabled"],
+                    )["Attributes"]
+                    q.update({
+                        "Policy": attrs.get("Policy"),
+                        "QueueArn": attrs.get("QueueArn"),
+                        "KmsMasterKeyId": attrs.get("KmsMasterKeyId"),
+                        "SqsManagedSseEnabled": attrs.get("SqsManagedSseEnabled"),
+                    })
+                except ClientError:
+                    pass
+                queues.append(q)
+            self.results["sqs_queues"] = queues
+        except ClientError as e:
+            self.errors.append({"action": "list_queues", "error": str(e)})
+
         try:
             rules = []
             paginator = events.get_paginator("list_rules")
@@ -46,7 +74,6 @@ class AWSMonitoringCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "list_rules", "error": str(e)})
 
-        # GuardDuty detectors and findings
         try:
             detectors = guardduty.list_detectors()
             detector_details = []
@@ -54,7 +81,6 @@ class AWSMonitoringCollector(BaseCollector):
                 detail = guardduty.get_detector(DetectorId=detector_id)
                 detail["DetectorId"] = detector_id
 
-                # Recent findings
                 try:
                     finding_ids = guardduty.list_findings(
                         DetectorId=detector_id,
@@ -81,7 +107,6 @@ class AWSMonitoringCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "guardduty", "error": str(e)})
 
-        # Security Hub findings
         try:
             sh_findings = []
             paginator = securityhub.get_paginator("get_findings")
@@ -95,5 +120,20 @@ class AWSMonitoringCollector(BaseCollector):
             self.results["security_hub_findings"] = sh_findings
         except ClientError as e:
             self.errors.append({"action": "security_hub_findings", "error": str(e)})
+
+        try:
+            self.results["security_hub_standards"] = securityhub.get_enabled_standards()["StandardsSubscriptions"]
+        except ClientError as e:
+            self.errors.append({"action": "get_enabled_standards", "error": str(e)})
+
+        try:
+            self.results["cloudwatch_dashboards"] = cloudwatch.list_dashboards()["DashboardEntries"]
+        except ClientError as e:
+            self.errors.append({"action": "list_dashboards", "error": str(e)})
+
+        try:
+            self.results["macie_session"] = macie.get_macie_session()
+        except ClientError as e:
+            self.errors.append({"action": "get_macie_session", "error": str(e)})
 
         return self.results

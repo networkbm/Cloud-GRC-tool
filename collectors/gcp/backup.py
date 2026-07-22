@@ -19,7 +19,6 @@ class GCPBackupCollector(BaseCollector):
             snapshots_client = compute_v1.SnapshotsClient(credentials=self.credentials)
             resource_policies_client = compute_v1.ResourcePoliciesClient(credentials=self.credentials)
 
-            # Persistent disk snapshots
             try:
                 snapshots = list(snapshots_client.list(project=self.project_id))
                 self.results["disk_snapshots"] = [
@@ -36,7 +35,6 @@ class GCPBackupCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "disk_snapshots", "error": str(e)})
 
-            # Snapshot schedules (resource policies)
             try:
                 policies = []
                 for region, policy_list in resource_policies_client.aggregated_list(project=self.project_id):
@@ -53,7 +51,6 @@ class GCPBackupCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "snapshot_schedules", "error": str(e)})
 
-            # Cloud SQL backup configurations
             try:
                 sql_service = google_api_build("sqladmin", "v1", credentials=self.credentials)
                 response = sql_service.instances().list(project=self.project_id).execute()

@@ -17,7 +17,6 @@ class AzureEncryptionCollector(BaseCollector):
         try:
             kv_client = KeyVaultManagementClient(self.credential, self.subscription_id)
 
-            # Key vaults
             try:
                 vaults = list(kv_client.vaults.list())
                 self.results["key_vaults"] = [
@@ -38,6 +37,13 @@ class AzureEncryptionCollector(BaseCollector):
                 ]
             except Exception as e:
                 self.errors.append({"action": "key_vaults", "error": str(e)})
+
+            try:
+                self.results["managed_hsms"] = [
+                    h.as_dict() for h in kv_client.managed_hsms.list_by_subscription()
+                ]
+            except Exception as e:
+                self.errors.append({"action": "managed_hsms", "error": str(e)})
 
         except Exception as e:
             self.errors.append({"action": "azure_encryption_init", "error": str(e)})

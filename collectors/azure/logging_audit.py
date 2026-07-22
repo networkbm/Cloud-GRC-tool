@@ -17,7 +17,6 @@ class AzureLoggingCollector(BaseCollector):
         try:
             monitor_client = MonitorManagementClient(self.credential, self.subscription_id)
 
-            # Activity log profiles
             try:
                 profiles = list(monitor_client.log_profiles.list())
                 self.results["log_profiles"] = [
@@ -37,7 +36,6 @@ class AzureLoggingCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "log_profiles", "error": str(e)})
 
-            # Diagnostic settings (subscription level)
             try:
                 diag_settings = list(monitor_client.subscription_diagnostic_settings.list())
                 self.results["diagnostic_settings"] = [

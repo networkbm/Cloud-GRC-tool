@@ -18,7 +18,6 @@ class GCPLoggingCollector(BaseCollector):
             logging_client = logging_v2.ConfigServiceV2Client(credentials=self.credentials)
             parent = f"projects/{self.project_id}"
 
-            # Log sinks
             try:
                 sinks = list(logging_client.list_sinks(parent=parent))
                 self.results["log_sinks"] = [
@@ -34,7 +33,6 @@ class GCPLoggingCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "log_sinks", "error": str(e)})
 
-            # Log buckets
             try:
                 buckets = list(logging_client.list_buckets(parent=parent))
                 self.results["log_buckets"] = [
@@ -50,7 +48,6 @@ class GCPLoggingCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "log_buckets", "error": str(e)})
 
-            # Log exclusions
             try:
                 exclusions = list(logging_client.list_exclusions(parent=parent))
                 self.results["log_exclusions"] = [
@@ -64,6 +61,16 @@ class GCPLoggingCollector(BaseCollector):
                 ]
             except Exception as e:
                 self.errors.append({"action": "log_exclusions", "error": str(e)})
+
+            try:
+                metrics_client = logging_v2.MetricsServiceV2Client(credentials=self.credentials)
+                metrics = list(metrics_client.list_log_metrics(parent=parent))
+                self.results["log_metrics"] = [
+                    {"name": m.name, "description": m.description, "filter": m.filter}
+                    for m in metrics
+                ]
+            except Exception as e:
+                self.errors.append({"action": "log_metrics", "error": str(e)})
 
         except Exception as e:
             self.errors.append({"action": "gcp_logging_init", "error": str(e)})

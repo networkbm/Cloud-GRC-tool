@@ -44,8 +44,6 @@ BANNER = """
 """
 
 
-# ─── Credential detection ─────────────────────────────────────────────────────
-
 def detect_credentials():
     if DEMO_MODE:
         return {
@@ -91,8 +89,6 @@ def detect_credentials():
 
     return results
 
-
-# ─── Collection ────────────────────────────────────────────────────────────────
 
 def get_collectors(cloud: str, categories: list):
     if DEMO_MODE:
@@ -211,8 +207,6 @@ def collect_cloud(cloud: str, categories: list, packager: EvidencePackager) -> l
     return summary_rows
 
 
-# ─── Exit prompt ──────────────────────────────────────────────────────────────
-
 def _exit_prompt():
     action = questionary.select(
         "What would you like to do?",
@@ -236,8 +230,6 @@ def _exit_prompt():
         sys.exit(0)
 
 
-# ─── Main flow ─────────────────────────────────────────────────────────────────
-
 def main():
     console.print(BANNER, style="bold cyan")
     console.print("  Multi-Cloud Evidence Collection Platform", style="bold white")
@@ -246,7 +238,6 @@ def main():
     if DEMO_MODE:
         console.print("  [yellow]DEMO MODE[/] — No cloud credentials required.\n")
 
-    # Step 1: Credential check
     with console.status("  [bold]Checking credentials...[/]", spinner="dots"):
         creds = detect_credentials()
     available_clouds = []
@@ -264,7 +255,6 @@ def main():
         console.print("[red]No cloud credentials detected. Configure AWS/Azure/GCP and try again.[/]")
         sys.exit(1)
 
-    # Step 2: Select clouds
     selected_clouds = questionary.checkbox(
         "Select cloud providers to collect from:",
         instruction="(space to select, enter to confirm)",
@@ -287,7 +277,6 @@ def main():
 
     console.print()
 
-    # Step 3: Select categories
     console.print("  [dim]Available categories:[/]")
     for key, label, desc in CATEGORIES:
         console.print(f"  [dim]  {label.strip():<22}  {desc}[/]")
@@ -319,7 +308,6 @@ def main():
 
     console.print()
 
-    # Step 4: Confirm
     total_ops = len(selected_clouds) * len(selected_categories)
     console.print(f"  [bold]Collecting[/] {len(selected_categories)} categories from {len(selected_clouds)} cloud(s) — [cyan]{total_ops}[/] total operations.\n")
 
@@ -330,7 +318,6 @@ def main():
 
     console.print()
 
-    # Step 5: Collect
     with console.status("  [bold]Initializing collectors...[/]", spinner="dots"):
         packager = EvidencePackager()
     all_summary = []
@@ -341,25 +328,37 @@ def main():
         all_summary.extend(rows)
         console.print()
 
-    # Step 6: Write outputs
+    from analyzers.checks import analyze, findings_only
+    from analyzers import report as report_mod
+    with console.status("  [bold]Analyzing evidence...[/]", spinner="dots"):
+        results = analyze(packager.output_dir)
+    findings = findings_only(results)
+
+    report_mod.annotate_evidence(packager.output_dir, results)
+    assessment_json, assessment_csv = report_mod.write_assessment(packager.output_dir, results)
+    packager.add_file(assessment_json, "-", "assessment")
+    packager.add_file(assessment_csv, "-", "assessment")
+    packager.manifest["summary"] = report_mod.summarize(results)
     packager.write_manifest()
     zip_path = packager.zip_package()
 
-    # Step 7: Analyze
-    from analyzers.checks import analyze
-    with console.status("  [bold]Analyzing evidence...[/]", spinner="dots"):
-        findings = analyze(packager.output_dir)
+    overall = report_mod.summarize(results)
 
-    # Group findings by cloud+category for the summary table
-    findings_map = {}
-    for f in findings:
-        key = (f["cloud"], f["category"])
-        findings_map.setdefault(key, {"HIGH": 0, "MEDIUM": 0, "LOW": 0, "CRITICAL": 0})
-        findings_map[key][f["severity"]] = findings_map[key].get(f["severity"], 0) + 1
+    cat_stats = {}
+    for r in results:
+        key = (r["cloud"], r["category"])
+        d = cat_stats.setdefault(key, {"PASS": 0, "FAIL": 0, "NA": 0,
+                                       "CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0})
+        if r["status"] == "PASS":
+            d["PASS"] += 1
+        elif r["status"] == "FAIL":
+            d["FAIL"] += 1
+            d[r["severity"]] = d.get(r["severity"], 0) + 1
+        else:
+            d["NA"] += 1
 
     console.print()
 
-    # Step 8: Results table
     table = Table(
         title="Collection Results",
         box=box.ROUNDED,
@@ -370,8 +369,8 @@ def main():
     table.add_column("Category", width=18)
     table.add_column("Status",   width=8)
     table.add_column("Records",  justify="right", width=9)
-    table.add_column("Issues",   width=20)
-    table.add_column("NIST 800-53 Controls", width=35)
+    table.add_column("Assessment (✓ pass / ✗ fail)", width=26)
+    table.add_column("NIST 800-53 Controls", width=32)
 
     for row in all_summary:
         status = row["status"]
@@ -381,42 +380,112 @@ def main():
             "[red]✗ FAIL[/]"
         )
 
-        key = (row["cloud"], row["category"])
-        counts = findings_map.get(key, {})
-        high    = counts.get("HIGH", 0) + counts.get("CRITICAL", 0)
-        medium  = counts.get("MEDIUM", 0)
-        low     = counts.get("LOW", 0)
+        d = cat_stats.get((row["cloud"], row["category"]), {})
+        passed = d.get("PASS", 0)
+        failed = d.get("FAIL", 0)
+        evaluated = passed + failed
+        high = d.get("HIGH", 0) + d.get("CRITICAL", 0)
 
-        if high:
-            issues_display = f"[red]✗ {high} HIGH[/]  [yellow]{medium} MED[/]  [dim]{low} LOW[/]"
-        elif medium:
-            issues_display = f"[green]✓[/]  [yellow]⚠ {medium} MED[/]  [dim]{low} LOW[/]"
-        elif low:
-            issues_display = f"[green]✓[/]  [dim]{low} LOW[/]"
+        if evaluated == 0:
+            assessment_display = "[dim]— no checks[/]"
         else:
-            issues_display = "[green]✓ Clean[/]"
+            rate = round(100 * passed / evaluated)
+            rate_color = "green" if failed == 0 else ("red" if high else "yellow")
+            fail_part = f"[red]{failed}✗[/]" if failed else "[dim]0✗[/]"
+            assessment_display = f"[green]{passed}✓[/] {fail_part}  [{rate_color}]{rate}%[/]"
 
         table.add_row(
             row["cloud"],
             row["category"],
             status_display,
             str(row["records"]),
-            issues_display,
+            assessment_display,
             f"[dim]{row['fedramp_controls']}[/]",
         )
 
     console.print(table)
     console.print()
 
-    # Step 9: Findings table — group repeated issue+cloud+category into one row
+    family_roll = report_mod.by_family(results)
+    if family_roll:
+        famtable = Table(
+            title="NIST 800-53 Control Family Coverage",
+            box=box.ROUNDED,
+            header_style="bold cyan",
+            show_lines=False,
+        )
+        famtable.add_column("Family", style="bold white", width=6)
+        famtable.add_column("Name", width=40)
+        famtable.add_column("Controls", justify="right", width=9)
+        famtable.add_column("Pass", justify="right", width=6)
+        famtable.add_column("Fail", justify="right", width=6)
+        famtable.add_column("Compliance", width=22)
+
+        for fam, d in family_roll.items():
+            rate = d["compliance_rate"]
+            if rate is None:
+                rate_display = "[dim]n/a[/]"
+            else:
+                pct = round(100 * rate)
+                bars = round(pct / 10)
+                color = "green" if pct == 100 else ("yellow" if pct >= 80 else "red")
+                rate_display = f"[{color}]{'█' * bars}{'░' * (10 - bars)} {pct}%[/]"
+
+            famtable.add_row(
+                fam,
+                f"[dim]{d['name']}[/]",
+                str(len(d["controls"])),
+                f"[green]{d['passed']}[/]" if d["passed"] else "[dim]0[/]",
+                f"[red]{d['failed']}[/]" if d["failed"] else "[dim]0[/]",
+                rate_display,
+            )
+
+        console.print(famtable)
+        console.print()
+
+    control_roll = report_mod.by_control(results)
+    if control_roll:
+        ctable = Table(
+            title="Control Compliance",
+            box=box.ROUNDED,
+            header_style="bold cyan",
+            show_lines=False,
+        )
+        ctable.add_column("Control", style="bold white", width=12)
+        ctable.add_column("Pass",    justify="right", width=6)
+        ctable.add_column("Fail",    justify="right", width=6)
+        ctable.add_column("N/A",     justify="right", width=6)
+        ctable.add_column("Compliance", width=22)
+
+        for control, d in control_roll.items():
+            rate = d["compliance_rate"]
+            if rate is None:
+                rate_display = "[dim]n/a[/]"
+            else:
+                pct = round(100 * rate)
+                bars = round(pct / 10)
+                color = "green" if pct == 100 else ("yellow" if pct >= 80 else "red")
+                meter = "█" * bars + "░" * (10 - bars)
+                rate_display = f"[{color}]{meter} {pct}%[/]"
+
+            ctable.add_row(
+                control,
+                f"[green]{d['passed']}[/]" if d["passed"] else "[dim]0[/]",
+                f"[red]{d['failed']}[/]" if d["failed"] else "[dim]0[/]",
+                f"[dim]{d['na']}[/]",
+                rate_display,
+            )
+
+        console.print(ctable)
+        console.print()
+
     if findings:
         sev_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
         findings.sort(key=lambda f: sev_order.get(f["severity"], 4))
 
-        # Group by (severity, cloud, category, issue, control)
         grouped = {}
         for f in findings:
-            key = (f["severity"], f["cloud"], f["category"], f["issue"], f["control"])
+            key = (f["severity"], f["cloud"], f["category"], f["detail"], f["control"])
             if key not in grouped:
                 grouped[key] = {"resources": [], **f}
             grouped[key]["resources"].append(f["resource"])
@@ -458,24 +527,38 @@ def main():
                 f["cloud"],
                 f["category"],
                 resource_display,
-                f["issue"],
+                f["detail"],
                 f"[dim]{f['control']}[/]",
             )
 
         console.print(ftable)
         console.print()
     console.print()
+
+    rate = overall["compliance_rate"]
+    if rate is None:
+        compliance_line = "[dim]No resources evaluated[/]"
+    else:
+        pct = round(100 * rate)
+        rc = "green" if pct == 100 else ("yellow" if pct >= 80 else "red")
+        compliance_line = (
+            f"[{rc}]{pct}% compliant[/] "
+            f"([green]{overall['passed']} pass[/] / [red]{overall['failed']} fail[/]"
+            f" / [dim]{overall['not_applicable']} n/a[/])"
+        )
+
     console.print(Panel(
         f"[bold green]Evidence package ready[/]\n\n"
-        f"  [white]Directory:[/] {packager.output_dir}\n"
-        f"  [white]ZIP file: [/] [cyan]{zip_path}[/]",
+        f"  [white]Compliance:[/] {compliance_line}\n"
+        f"  [white]Directory: [/] {packager.output_dir}\n"
+        f"  [white]Assessment:[/] [cyan]assessment.json[/] · [cyan]assessment.csv[/]\n"
+        f"  [white]ZIP file:  [/] [cyan]{zip_path}[/]",
         title="Output",
         border_style="green",
         expand=False,
     ))
     console.print()
 
-    # Step 8: Post-collection prompt
     _exit_prompt()
 
 

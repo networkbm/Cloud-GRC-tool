@@ -12,9 +12,12 @@ class AWSComputeCollector(BaseCollector):
     def collect(self) -> dict:
         ec2 = self.session.client("ec2")
         elbv2 = self.session.client("elbv2")
+        elb = self.session.client("elb")
         autoscaling = self.session.client("autoscaling")
+        awslambda = self.session.client("lambda")
+        ecs = self.session.client("ecs")
+        eks = self.session.client("eks")
 
-        # EC2 instances
         try:
             instances = []
             paginator = ec2.get_paginator("describe_instances")
@@ -25,14 +28,12 @@ class AWSComputeCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "describe_instances", "error": str(e)})
 
-        # AMIs (owned by account)
         try:
             amis = ec2.describe_images(Owners=["self"])
             self.results["amis"] = amis["Images"]
         except ClientError as e:
             self.errors.append({"action": "describe_images", "error": str(e)})
 
-        # Launch templates
         try:
             templates = []
             paginator = ec2.get_paginator("describe_launch_templates")
@@ -42,7 +43,6 @@ class AWSComputeCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "describe_launch_templates", "error": str(e)})
 
-        # Auto scaling groups
         try:
             asgs = []
             paginator = autoscaling.get_paginator("describe_auto_scaling_groups")
@@ -52,7 +52,6 @@ class AWSComputeCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "describe_auto_scaling_groups", "error": str(e)})
 
-        # Load balancers
         try:
             lbs = []
             paginator = elbv2.get_paginator("describe_load_balancers")
@@ -62,7 +61,6 @@ class AWSComputeCollector(BaseCollector):
         except ClientError as e:
             self.errors.append({"action": "describe_load_balancers", "error": str(e)})
 
-        # Target groups
         try:
             tgs = []
             paginator = elbv2.get_paginator("describe_target_groups")
@@ -71,5 +69,55 @@ class AWSComputeCollector(BaseCollector):
             self.results["target_groups"] = tgs
         except ClientError as e:
             self.errors.append({"action": "describe_target_groups", "error": str(e)})
+
+        try:
+            self.results["classic_load_balancers"] = elb.describe_load_balancers()["LoadBalancerDescriptions"]
+        except ClientError as e:
+            self.errors.append({"action": "describe_classic_load_balancers", "error": str(e)})
+
+        try:
+            functions = []
+            paginator = awslambda.get_paginator("list_functions")
+            for page in paginator.paginate():
+                functions.extend(page["Functions"])
+            for fn in functions:
+                fname = fn["FunctionName"]
+                try:
+                    fn["policy"] = awslambda.get_policy(FunctionName=fname).get("Policy")
+                except ClientError:
+                    fn["policy"] = None
+                try:
+                    url = awslambda.get_function_url_config(FunctionName=fname)
+                    fn["url_config"] = {"AuthType": url.get("AuthType"),
+                                        "FunctionUrl": url.get("FunctionUrl")}
+                except ClientError:
+                    fn["url_config"] = None
+            self.results["lambda_functions"] = functions
+        except ClientError as e:
+            self.errors.append({"action": "list_functions", "error": str(e)})
+
+        try:
+            cluster_arns = []
+            paginator = ecs.get_paginator("list_clusters")
+            for page in paginator.paginate():
+                cluster_arns.extend(page["clusterArns"])
+            self.results["ecs_clusters"] = (
+                ecs.describe_clusters(clusters=cluster_arns)["clusters"] if cluster_arns else []
+            )
+        except ClientError as e:
+            self.errors.append({"action": "list_clusters_ecs", "error": str(e)})
+
+        try:
+            eks_clusters = []
+            for name in eks.list_clusters().get("clusters", []):
+                eks_clusters.append(eks.describe_cluster(name=name)["cluster"])
+            self.results["eks_clusters"] = eks_clusters
+        except ClientError as e:
+            self.errors.append({"action": "list_clusters_eks", "error": str(e)})
+
+        try:
+            self.results["key_pairs"] = ec2.describe_key_pairs()["KeyPairs"]
+        except ClientError as e:
+            self.errors.append({"action": "describe_key_pairs", "error": str(e)})
 
         return self.results

@@ -17,7 +17,6 @@ class GCPStorageCollector(BaseCollector):
         try:
             storage_client = storage.Client(project=self.project_id, credentials=self.credentials)
 
-            # GCS buckets
             try:
                 buckets = list(storage_client.list_buckets())
                 bucket_details = []
@@ -32,7 +31,6 @@ class GCPStorageCollector(BaseCollector):
                         "labels": dict(bucket.labels or {}),
                     }
 
-                    # IAM policy
                     try:
                         policy = bucket.get_iam_policy()
                         detail["iam_bindings"] = [
@@ -42,19 +40,16 @@ class GCPStorageCollector(BaseCollector):
                     except Exception:
                         detail["iam_bindings"] = None
 
-                    # Encryption
                     try:
                         detail["default_kms_key"] = bucket.default_kms_key_name
                     except Exception:
                         detail["default_kms_key"] = None
 
-                    # Lifecycle rules
                     try:
                         detail["lifecycle_rules"] = [str(r) for r in bucket.lifecycle_rules]
                     except Exception:
                         detail["lifecycle_rules"] = []
 
-                    # Logging
                     try:
                         detail["logging"] = {
                             "log_bucket": bucket.get_logging()
@@ -67,6 +62,15 @@ class GCPStorageCollector(BaseCollector):
                 self.results["gcs_buckets"] = bucket_details
             except Exception as e:
                 self.errors.append({"action": "gcs_buckets", "error": str(e)})
+
+            try:
+                from googleapiclient.discovery import build as google_api_build
+                sqladmin = google_api_build("sqladmin", "v1beta4", credentials=self.credentials,
+                                            cache_discovery=False)
+                resp = sqladmin.instances().list(project=self.project_id).execute()
+                self.results["cloud_sql_instances"] = resp.get("items", [])
+            except Exception as e:
+                self.errors.append({"action": "cloud_sql_instances", "error": str(e)})
 
         except Exception as e:
             self.errors.append({"action": "gcp_storage_init", "error": str(e)})

@@ -17,7 +17,6 @@ class AzureNetworkCollector(BaseCollector):
         try:
             net_client = NetworkManagementClient(self.credential, self.subscription_id)
 
-            # Virtual networks
             try:
                 vnets = list(net_client.virtual_networks.list_all())
                 self.results["virtual_networks"] = [
@@ -29,7 +28,6 @@ class AzureNetworkCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "virtual_networks", "error": str(e)})
 
-            # Network security groups
             try:
                 nsgs = list(net_client.network_security_groups.list_all())
                 self.results["network_security_groups"] = [
@@ -56,7 +54,6 @@ class AzureNetworkCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "network_security_groups", "error": str(e)})
 
-            # Public IP addresses
             try:
                 pips = list(net_client.public_ip_addresses.list_all())
                 self.results["public_ip_addresses"] = [
@@ -68,7 +65,6 @@ class AzureNetworkCollector(BaseCollector):
             except Exception as e:
                 self.errors.append({"action": "public_ip_addresses", "error": str(e)})
 
-            # Azure Firewalls
             try:
                 firewalls = list(net_client.azure_firewalls.list_all())
                 self.results["firewalls"] = [
@@ -78,6 +74,48 @@ class AzureNetworkCollector(BaseCollector):
                 ]
             except Exception as e:
                 self.errors.append({"action": "firewalls", "error": str(e)})
+
+            try:
+                self.results["load_balancers"] = [
+                    lb.as_dict() for lb in net_client.load_balancers.list_all()
+                ]
+            except Exception as e:
+                self.errors.append({"action": "load_balancers", "error": str(e)})
+
+            try:
+                self.results["application_gateways"] = [
+                    ag.as_dict() for ag in net_client.application_gateways.list_all()
+                ]
+            except Exception as e:
+                self.errors.append({"action": "application_gateways", "error": str(e)})
+
+            try:
+                self.results["virtual_network_gateways"] = [
+                    gw.as_dict() for gw in net_client.virtual_network_gateways.list_all()
+                ]
+            except Exception as e:
+                self.errors.append({"action": "virtual_network_gateways", "error": str(e)})
+
+            try:
+                self.results["route_tables"] = [
+                    rt.as_dict() for rt in net_client.route_tables.list_all()
+                ]
+            except Exception as e:
+                self.errors.append({"action": "route_tables", "error": str(e)})
+
+            try:
+                self.results["private_endpoints"] = [
+                    pe.as_dict() for pe in net_client.private_endpoints.list_by_subscription()
+                ]
+            except Exception as e:
+                self.errors.append({"action": "private_endpoints", "error": str(e)})
+
+            try:
+                self.results["ddos_protection_plans"] = [
+                    p.as_dict() for p in net_client.ddos_protection_plans.list()
+                ]
+            except Exception as e:
+                self.errors.append({"action": "ddos_protection_plans", "error": str(e)})
 
         except Exception as e:
             self.errors.append({"action": "azure_network_init", "error": str(e)})
