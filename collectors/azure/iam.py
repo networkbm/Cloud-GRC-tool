@@ -1,9 +1,7 @@
 from collectors.base import BaseCollector
 
 try:
-    from azure.identity import DefaultAzureCredential
     from azure.mgmt.authorization import AuthorizationManagementClient
-    from msgraph import GraphServiceClient
 except ImportError:
     pass
 

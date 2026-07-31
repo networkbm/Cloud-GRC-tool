@@ -4,16 +4,13 @@ CloudGRC - Multi-Cloud Evidence Collection Platform
 """
 
 import sys
-import time
-from pathlib import Path
-from datetime import datetime
 
 import questionary
 from rich.console import Console
 from rich.table import Table
-from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
+from rich.progress import Progress, TextColumn, BarColumn, TaskProgressColumn
 from rich.panel import Panel
-from rich.text import Text
+from rich.markup import escape
 from rich import box
 
 from output.packager import EvidencePackager
@@ -21,6 +18,38 @@ from output.packager import EvidencePackager
 console = Console()
 
 DEMO_MODE = "--demo" in sys.argv
+HOST_ONLY = "--host-only" in sys.argv
+HOST_MODE = "--host" in sys.argv or HOST_ONLY
+ASSUME_YES = "--yes" in sys.argv or "-y" in sys.argv
+EICAR_TEST = "--eicar-test" in sys.argv
+
+
+def _arg_value(name: str):
+    """Return the value for `--name=VALUE` or `--name VALUE`, else None."""
+    prefix = f"--{name}="
+    for i, arg in enumerate(sys.argv):
+        if arg.startswith(prefix):
+            return arg[len(prefix):]
+        if arg == f"--{name}" and i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+    return None
+
+
+def _arg_list(name: str):
+    """Return a comma/space-separated flag value as a lowercased list, else None."""
+    raw = _arg_value(name)
+    if raw is None:
+        return None
+    return [item.strip().lower() for item in raw.replace(",", " ").split() if item.strip()]
+
+
+def _tls_target():
+    for arg in sys.argv:
+        if arg.startswith("--tls-target="):
+            value = arg.split("=", 1)[1]
+            host, _, port = value.partition(":")
+            return host, int(port) if port else 443
+    return "", 443
 
 CATEGORIES = [
     ("iam",           "IAM                ",  "Users, roles, policies, MFA, access keys"),
@@ -32,6 +61,7 @@ CATEGORIES = [
     ("monitoring",    "Monitoring & Alerts",  "Alarms, GuardDuty, Defender, SCC findings"),
     ("vulnerability", "Vulnerability      ",  "Inspector, Defender, SCC vulnerability findings"),
     ("backup",        "Backup             ",  "Backup plans, vaults, snapshots"),
+    ("ai",            "AI / Bedrock       ",  "Bedrock invocation logging, guardrails, custom-model encryption"),
 ]
 
 BANNER = """
@@ -42,6 +72,13 @@ BANNER = """
 ╚██████╗███████╗╚██████╔╝╚██████╔╝██████╔╝╚██████╔╝██║  ██║╚██████╗
  ╚═════╝╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝  ╚═════╝ ╚═╝  ╚═╝ ╚═════╝
 """
+
+
+def _cred_error(e) -> str:
+    if isinstance(e, ImportError):
+        return "SDK not installed — run pip install -r requirements.txt"
+    first_sentence = " ".join(str(e).split()).split(". ")[0].rstrip(".")
+    return f"Not configured — {first_sentence}"
 
 
 def detect_credentials():
@@ -60,10 +97,10 @@ def detect_credentials():
         identity = sts.get_caller_identity()
         results["AWS"] = (True, f"Account: {identity.get('Account', 'unknown')}")
     except Exception as e:
-        results["AWS"] = (False, f"Not configured — {str(e)[:60]}")
+        results["AWS"] = (False, _cred_error(e))
 
     try:
-        import io, os
+        import os
         from azure.identity import DefaultAzureCredential
         from azure.mgmt.subscription import SubscriptionClient
         import logging
@@ -78,16 +115,57 @@ def detect_credentials():
                 _sys.stderr = _stderr
         results["Azure"] = (True, f"Subscription: {subs[0].subscription_id}") if subs else (False, "No subscriptions found")
     except Exception as e:
-        results["Azure"] = (False, f"Not configured — {str(e)[:60]}")
+        results["Azure"] = (False, _cred_error(e))
 
     try:
         import google.auth
         _, project_id = google.auth.default()
         results["GCP"] = (True, f"Project: {project_id or 'unknown'}")
     except Exception as e:
-        results["GCP"] = (False, f"Not configured — {str(e)[:60]}")
+        results["GCP"] = (False, _cred_error(e))
 
     return results
+
+
+def build_aws_collectors(session, categories: list, collect_global: bool = True):
+    from collectors.aws.iam import AWSIAMCollector
+    from collectors.aws.network import AWSNetworkCollector
+    from collectors.aws.storage import AWSStorageCollector
+    from collectors.aws.compute import AWSComputeCollector
+    from collectors.aws.logging_audit import AWSLoggingCollector
+    from collectors.aws.encryption import AWSEncryptionCollector
+    from collectors.aws.monitoring import AWSMonitoringCollector
+    from collectors.aws.vulnerability import AWSVulnerabilityCollector
+    from collectors.aws.backup import AWSBackupCollector
+    from collectors.aws.ai import AWSAICollector
+    all_c = {
+        "iam": AWSIAMCollector(session),
+        "network": AWSNetworkCollector(session, collect_global=collect_global),
+        "storage": AWSStorageCollector(session, collect_global=collect_global),
+        "compute": AWSComputeCollector(session),
+        "logging": AWSLoggingCollector(session, collect_global=collect_global),
+        "encryption": AWSEncryptionCollector(session),
+        "monitoring": AWSMonitoringCollector(session),
+        "vulnerability": AWSVulnerabilityCollector(session),
+        "backup": AWSBackupCollector(session),
+        "ai": AWSAICollector(session),
+    }
+    return {k: v for k, v in all_c.items() if k in categories}
+
+
+def get_aws_regions():
+    import boto3
+    requested = _arg_list("regions")
+    if requested and "all" in requested:
+        try:
+            ec2 = boto3.Session().client("ec2")
+            return sorted(r["RegionName"] for r in ec2.describe_regions()["Regions"])
+        except Exception:
+            pass
+    if requested:
+        return requested
+    default = boto3.Session().region_name
+    return [default] if default else [None]
 
 
 def get_collectors(cloud: str, categories: list):
@@ -97,23 +175,7 @@ def get_collectors(cloud: str, categories: list):
 
     import boto3
     if cloud == "AWS":
-        from collectors.aws.iam import AWSIAMCollector
-        from collectors.aws.network import AWSNetworkCollector
-        from collectors.aws.storage import AWSStorageCollector
-        from collectors.aws.compute import AWSComputeCollector
-        from collectors.aws.logging_audit import AWSLoggingCollector
-        from collectors.aws.encryption import AWSEncryptionCollector
-        from collectors.aws.monitoring import AWSMonitoringCollector
-        from collectors.aws.vulnerability import AWSVulnerabilityCollector
-        from collectors.aws.backup import AWSBackupCollector
-        session = boto3.Session()
-        all_c = {
-            "iam": AWSIAMCollector(session), "network": AWSNetworkCollector(session),
-            "storage": AWSStorageCollector(session), "compute": AWSComputeCollector(session),
-            "logging": AWSLoggingCollector(session), "encryption": AWSEncryptionCollector(session),
-            "monitoring": AWSMonitoringCollector(session), "vulnerability": AWSVulnerabilityCollector(session),
-            "backup": AWSBackupCollector(session),
-        }
+        return build_aws_collectors(boto3.Session(), categories)
 
     elif cloud == "Azure":
         from azure.identity import DefaultAzureCredential
@@ -163,7 +225,104 @@ def get_collectors(cloud: str, categories: list):
     return {k: v for k, v in all_c.items() if k in categories}
 
 
+def collect_host(packager: EvidencePackager) -> list:
+    if DEMO_MODE:
+        from collectors.host.mock import MockHostCollector
+        targets = [(f"host_{d}", MockHostCollector(d)) for d in ("rhel", "ubuntu")]
+    else:
+        import platform
+        from collectors.host.linux import LinuxHostCollector
+        if platform.system() != "Linux":
+            console.print(
+                f"  [yellow]Note:[/] host checks target Linux (RHEL/Ubuntu); this machine "
+                f"is [bold]{platform.system()}[/] — results will be limited and some checks "
+                f"will report N/A.\n")
+        if EICAR_TEST:
+            console.print("  [yellow]EICAR test enabled[/] — will fetch the EICAR test file to "
+                          "verify anti-malware blocking (intrusive).\n")
+        tls_host, tls_port = _tls_target()
+        targets = [("host_local", LinuxHostCollector(tls_host, tls_port, eicar_test=EICAR_TEST))]
+
+    summary_rows = []
+    for label, collector in targets:
+        target_dir = packager.output_dir / label
+        target_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            data = collector.collect()
+            filepath = collector.export(target_dir)
+            packager.add_file(filepath, label.upper(), "host")
+            records = sum(len(v) if isinstance(v, (list, dict)) else 1
+                          for v in data.values() if v)
+            errors = len(collector.errors)
+            summary_rows.append({
+                "cloud": label.upper(), "category": "host",
+                "status": "OK" if errors == 0 else "WARN",
+                "records": records, "errors": errors,
+                "fedramp_controls": ", ".join(collector.get_fedramp_controls()),
+                "file": filepath.name,
+            })
+        except Exception:
+            summary_rows.append({
+                "cloud": label.upper(), "category": "host", "status": "FAILED",
+                "records": 0, "errors": 1, "fedramp_controls": "", "file": ""})
+    return summary_rows
+
+
+def collect_aws(categories: list, packager: EvidencePackager) -> list:
+    import boto3
+    regions = get_aws_regions()
+    cloud_dir = packager.output_dir / "aws"
+    cloud_dir.mkdir(parents=True, exist_ok=True)
+    console.print(f"  [dim]Regions: {', '.join(r or 'default' for r in regions)}[/]")
+
+    global_only = {"iam"}
+    agg = {}
+
+    for idx, region in enumerate(regions):
+        is_primary = idx == 0
+        session = boto3.Session(region_name=region) if region else boto3.Session()
+        region_categories = [c for c in categories if is_primary or c not in global_only]
+        collectors = build_aws_collectors(session, region_categories, collect_global=is_primary)
+
+        with Progress(
+            TextColumn(f"  [bold cyan]AWS {(region or 'default'):<14}[/]"),
+            BarColumn(bar_width=34),
+            TaskProgressColumn(),
+            console=console,
+            transient=False,
+        ) as progress:
+            task = progress.add_task("", total=len(collectors))
+            for category, collector in collectors.items():
+                progress.update(task)
+                collector.region = region
+                a = agg.setdefault(category, {"records": 0, "errors": 0,
+                                              "regions": set(), "controls": ""})
+                try:
+                    data = collector.collect()
+                    filepath = collector.export(cloud_dir)
+                    packager.add_file(filepath, "AWS", category)
+                    a["records"] += sum(len(v) if isinstance(v, (list, dict)) else 1
+                                        for v in data.values() if v)
+                    a["errors"] += len(collector.errors)
+                    a["regions"].add(region or "default")
+                    a["controls"] = ", ".join(collector.get_fedramp_controls())
+                except Exception:
+                    a["errors"] += 1
+                progress.advance(task)
+
+    return [{
+        "cloud": "AWS", "category": category,
+        "status": "OK" if a["errors"] == 0 else "WARN",
+        "records": a["records"], "errors": a["errors"],
+        "fedramp_controls": a["controls"],
+        "file": f"{len(a['regions'])} region(s)",
+    } for category, a in agg.items()]
+
+
 def collect_cloud(cloud: str, categories: list, packager: EvidencePackager) -> list:
+    if not DEMO_MODE and cloud == "AWS":
+        return collect_aws(categories, packager)
+
     collectors = get_collectors(cloud, categories)
     summary_rows = []
     cloud_dir = packager.output_dir / cloud.lower()
@@ -190,13 +349,12 @@ def collect_cloud(cloud: str, categories: list, packager: EvidencePackager) -> l
                 errors = len(collector.errors)
                 controls = ", ".join(collector.get_fedramp_controls())
 
-                status = "✓" if errors == 0 else "⚠"
                 summary_rows.append({
                     "cloud": cloud, "category": category, "status": "OK" if errors == 0 else "WARN",
                     "records": records, "errors": errors,
                     "fedramp_controls": controls, "file": filepath.name,
                 })
-            except Exception as e:
+            except Exception:
                 summary_rows.append({
                     "cloud": cloud, "category": category, "status": "FAILED",
                     "records": 0, "errors": 1, "fedramp_controls": "", "file": "",
@@ -208,6 +366,9 @@ def collect_cloud(cloud: str, categories: list, packager: EvidencePackager) -> l
 
 
 def _exit_prompt():
+    if ASSUME_YES or not sys.stdin.isatty():
+        console.print("\n  [dim]Evidence package secured. Stay compliant.[/]\n")
+        sys.exit(0)
     action = questionary.select(
         "What would you like to do?",
         qmark="",
@@ -230,91 +391,258 @@ def _exit_prompt():
         sys.exit(0)
 
 
-def main():
-    console.print(BANNER, style="bold cyan")
-    console.print("  Multi-Cloud Evidence Collection Platform", style="bold white")
-    console.print("  [dim]Crafted by[/] [bold cyan]networkbm[/]\n")
-
-    if DEMO_MODE:
-        console.print("  [yellow]DEMO MODE[/] — No cloud credentials required.\n")
-
-    with console.status("  [bold]Checking credentials...[/]", spinner="dots"):
-        creds = detect_credentials()
-    available_clouds = []
-
-    for cloud, (ok, info) in creds.items():
-        if ok:
-            console.print(f"  [green]✓[/] [bold]{cloud:<8}[/] {info}")
-            available_clouds.append(cloud)
-        else:
-            console.print(f"  [red]✗[/] [bold]{cloud:<8}[/] {info}")
-
-    console.print()
-
-    if not available_clouds:
-        console.print("[red]No cloud credentials detected. Configure AWS/Azure/GCP and try again.[/]")
-        sys.exit(1)
-
-    selected_clouds = questionary.checkbox(
-        "Select cloud providers to collect from:",
-        instruction="(space to select, enter to confirm)",
+def select_mode():
+    labels = {
+        "cloud": "Cloud evidence",
+        "host": "OS / host evidence",
+        "both": "Cloud + OS",
+        "demo": "Demo",
+        "exit": "Exit",
+    }
+    choice = questionary.select(
+        "What would you like to assess?",
         qmark="",
+        instruction="(arrow keys, enter to confirm)",
         choices=[
-            questionary.Choice(cloud, checked=False)
-            for cloud in available_clouds
+            questionary.Choice("Cloud evidence      — AWS / Azure / GCP", value="cloud"),
+            questionary.Choice("OS / host evidence  — this machine's operating system", value="host"),
+            questionary.Choice("Cloud + OS          — collect both together", value="both"),
+            questionary.Choice("Demo                — sample data, no credentials needed", value="demo"),
+            questionary.Choice("Exit", value="exit"),
         ],
         style=questionary.Style([
-            ("checkbox-selected", "fg:cyan bold"),
-            ("selected", "fg:cyan"),
+            ("selected", "fg:cyan bold"),
             ("pointer", "fg:cyan bold"),
+            ("highlighted", "fg:cyan bold"),
         ])
     ).ask()
+    if choice is not None and sys.stdout.isatty():
+        sys.stdout.write("\x1b[1A\x1b[2K")
+        sys.stdout.flush()
+        console.print(f"  What would you like to assess? [cyan]{labels[choice]}[/]")
+    return choice
 
-    if not selected_clouds:
-        console.print("  [dim]No cloud providers selected.[/]\n")
-        _exit_prompt()
-        return
 
+_NAV_STYLE = questionary.Style([
+    ("selected", "fg:cyan bold"),
+    ("pointer", "fg:cyan bold"),
+    ("highlighted", "fg:cyan bold"),
+    ("checkbox-selected", "fg:cyan bold"),
+])
+
+
+def _print_credentials():
+    with console.status("  [bold]Checking credentials...[/]", spinner="dots"):
+        creds = detect_credentials()
+    available = []
+    for cloud, (ok, info) in creds.items():
+        mark = "[green]✓[/]" if ok else "[red]✗[/]"
+        console.print(f"  {mark} [bold]{cloud:<8}[/] " + escape(info))
+        if ok:
+            available.append(cloud)
     console.print()
+    return available
 
+
+def _select_clouds(available):
+    picked = questionary.checkbox(
+        "Select cloud providers  (space to select · enter with none selected = back):",
+        instruction="(space to select, enter to confirm)",
+        qmark="",
+        choices=[questionary.Choice(cloud, checked=False) for cloud in available],
+        style=_NAV_STYLE,
+    ).ask()
+    return picked or "back"
+
+
+def _select_categories():
     console.print("  [dim]Available categories:[/]")
     for key, label, desc in CATEGORIES:
         console.print(f"  [dim]  {label.strip():<22}  {desc}[/]")
     console.print()
-
-    selected_categories = questionary.checkbox(
-        "Select categories to collect:",
+    picked = questionary.checkbox(
+        "Select categories  (space to select · enter with none selected = back):",
         instruction="(space to select, enter to confirm)",
         qmark="",
-        choices=[
-            questionary.Choice(
-                title=label.strip(),
-                value=key,
-                checked=False,
-            )
-            for key, label, desc in CATEGORIES
-        ],
-        style=questionary.Style([
-            ("checkbox-selected", "fg:cyan bold"),
-            ("selected", "fg:cyan"),
-            ("pointer", "fg:cyan bold"),
-        ])
+        choices=[questionary.Choice(title=label.strip(), value=key, checked=False)
+                 for key, label, desc in CATEGORIES],
+        style=_NAV_STYLE,
     ).ask()
+    return picked or "back"
 
-    if not selected_categories:
-        console.print("  [dim]No categories selected.[/]\n")
-        _exit_prompt()
-        return
+
+def _confirm_nav(prompt):
+    return questionary.select(
+        prompt,
+        qmark="",
+        instruction="(arrow keys, enter to confirm)",
+        choices=[
+            questionary.Choice("Start collection", value="start"),
+            questionary.Choice("← Back to menu", value="back"),
+            questionary.Choice("Exit", value="exit"),
+        ],
+        style=_NAV_STYLE,
+    ).ask() or "exit"
+
+
+def interactive_flow():
+    global DEMO_MODE, HOST_MODE, HOST_ONLY
+
+    while True:
+        DEMO_MODE = "--demo" in sys.argv
+        HOST_ONLY = "--host-only" in sys.argv
+        HOST_MODE = "--host" in sys.argv or HOST_ONLY
+
+        mode = select_mode()
+        if mode in (None, "exit"):
+            return None
+        if mode == "demo":
+            DEMO_MODE = True
+        elif mode == "host":
+            HOST_ONLY = HOST_MODE = True
+        elif mode == "both":
+            HOST_MODE = True
+        console.print()
+
+        if HOST_ONLY:
+            nav = _confirm_nav("Collect OS evidence from this machine?")
+            if nav == "back":
+                continue
+            if nav == "exit":
+                return None
+            return [], []
+
+        if DEMO_MODE:
+            console.print("  [yellow]DEMO MODE[/] — No cloud credentials required.\n")
+
+        available = _print_credentials()
+        if not available and not DEMO_MODE:
+            console.print("  [red]No cloud credentials detected.[/] "
+                          "[dim]Configure AWS/Azure/GCP, or choose OS / Demo from the menu.[/]\n")
+            continue
+
+        step = 0
+        selected_clouds = selected_categories = None
+        while step >= 0:
+            if step == 0:
+                selected_clouds = _select_clouds(available)
+                if selected_clouds == "back":
+                    step = -1
+                else:
+                    step = 1
+            elif step == 1:
+                console.print()
+                selected_categories = _select_categories()
+                if selected_categories == "back":
+                    step = 0
+                else:
+                    step = 2
+            else:
+                console.print()
+                total_ops = len(selected_clouds) * len(selected_categories)
+                console.print(f"  [bold]Collecting[/] {len(selected_categories)} categories from "
+                              f"{len(selected_clouds)} cloud(s) — [cyan]{total_ops}[/] total operations.\n")
+                nav = _confirm_nav("Start collection?")
+                if nav == "back":
+                    step = 1
+                elif nav == "exit":
+                    return None
+                else:
+                    return selected_clouds, selected_categories
+
+
+def noninteractive_setup():
+    if DEMO_MODE:
+        console.print("  [yellow]DEMO MODE[/] — No cloud credentials required.\n")
+
+    available_clouds = []
+    if not HOST_ONLY:
+        available_clouds = _print_credentials()
+        if not available_clouds:
+            console.print("[red]No cloud credentials detected. Configure AWS/Azure/GCP and try again.[/]")
+            console.print("[dim]To assess only this machine's OS configuration, run with --host-only.[/]")
+            sys.exit(1)
+
+    clouds_arg = _arg_list("clouds")
+    categories_arg = _arg_list("categories")
+    valid_categories = [key for key, _, _ in CATEGORIES]
+
+    if HOST_ONLY:
+        console.print("  [bold]Host-only mode[/] — collecting OS configuration evidence from this machine.\n")
+        return [], []
+
+    if clouds_arg is not None:
+        if "all" in clouds_arg:
+            selected_clouds = list(available_clouds)
+        else:
+            by_lower = {c.lower(): c for c in available_clouds}
+            unknown = [c for c in clouds_arg if c not in by_lower]
+            if unknown:
+                console.print(f"[red]Unknown or unavailable cloud(s): {', '.join(unknown)}[/]")
+                console.print(f"[dim]Available: {', '.join(available_clouds) or 'none'}[/]")
+                sys.exit(1)
+            selected_clouds = [by_lower[c] for c in clouds_arg]
+    else:
+        selected_clouds = _select_clouds(available_clouds)
+        if selected_clouds == "back":
+            console.print("  [dim]No cloud providers selected.[/]\n")
+            _exit_prompt()
+            sys.exit(0)
 
     console.print()
 
+    if categories_arg is not None:
+        if "all" in categories_arg:
+            selected_categories = list(valid_categories)
+        else:
+            unknown = [c for c in categories_arg if c not in valid_categories]
+            if unknown:
+                console.print(f"[red]Unknown categor(y/ies): {', '.join(unknown)}[/]")
+                console.print(f"[dim]Valid: {', '.join(valid_categories)}[/]")
+                sys.exit(1)
+            selected_categories = [c for c in valid_categories if c in categories_arg]
+    else:
+        selected_categories = _select_categories()
+        if selected_categories == "back":
+            console.print("  [dim]No categories selected.[/]\n")
+            _exit_prompt()
+            sys.exit(0)
+
+    console.print()
     total_ops = len(selected_clouds) * len(selected_categories)
     console.print(f"  [bold]Collecting[/] {len(selected_categories)} categories from {len(selected_clouds)} cloud(s) — [cyan]{total_ops}[/] total operations.\n")
 
-    confirmed = questionary.confirm("Start collection?", default=True, qmark="").ask()
-    if not confirmed:
-        console.print("Aborted.")
-        sys.exit(0)
+    if not (ASSUME_YES or not sys.stdin.isatty()):
+        nav = _confirm_nav("Start collection?")
+        if nav != "start":
+            console.print("Aborted.")
+            sys.exit(0)
+
+    return selected_clouds, selected_categories
+
+
+def main():
+    global DEMO_MODE, HOST_MODE, HOST_ONLY
+    DEMO_MODE = "--demo" in sys.argv
+    HOST_ONLY = "--host-only" in sys.argv
+    HOST_MODE = "--host" in sys.argv or HOST_ONLY
+
+    console.print(BANNER, style="bold cyan")
+    console.print("  Multi-Cloud Evidence Collection Platform", style="bold white")
+    console.print("  [dim]Crafted by[/] [bold cyan]networkbm[/]\n")
+
+    explicit_mode = (DEMO_MODE or HOST_MODE or HOST_ONLY
+                     or _arg_value("clouds") is not None
+                     or _arg_value("categories") is not None)
+
+    if not explicit_mode and sys.stdin.isatty():
+        result = interactive_flow()
+        if result is None:
+            console.print("\n  [dim]Goodbye.[/]\n")
+            return
+        selected_clouds, selected_categories = result
+    else:
+        selected_clouds, selected_categories = noninteractive_setup()
 
     console.print()
 
@@ -326,6 +654,11 @@ def main():
         console.print(f"  [bold cyan]━━ {cloud} ━━[/]")
         rows = collect_cloud(cloud, selected_categories, packager)
         all_summary.extend(rows)
+        console.print()
+
+    if DEMO_MODE or HOST_MODE:
+        console.print("  [bold cyan]━━ HOST (OS) ━━[/]")
+        all_summary.extend(collect_host(packager))
         console.print()
 
     from analyzers.checks import analyze, findings_only
@@ -504,9 +837,9 @@ def main():
         ftable.add_column("Sev",      width=8)
         ftable.add_column("Cloud",    width=8)
         ftable.add_column("Category", width=14)
-        ftable.add_column("Resource", width=30)
-        ftable.add_column("Issue",    width=45)
-        ftable.add_column("Control",  width=12)
+        ftable.add_column("Resource", width=26)
+        ftable.add_column("Issue / Why it's a finding", width=52)
+        ftable.add_column("Controls", width=16)
 
         for f in grouped_findings:
             sev = f["severity"]
@@ -522,13 +855,18 @@ def main():
             else:
                 resource_display = f"{resources[0].split('(')[0].strip()} ({len(resources)} regions)"
 
+            issue_display = f["detail"]
+            if f.get("rationale"):
+                issue_display += f"\n[dim italic]{f['rationale']}[/]"
+            controls_display = ", ".join(f.get("controls") or [f["control"]])
+
             ftable.add_row(
                 sev_display,
                 f["cloud"],
                 f["category"],
                 resource_display,
-                f["detail"],
-                f"[dim]{f['control']}[/]",
+                issue_display,
+                f"[dim]{controls_display}[/]",
             )
 
         console.print(ftable)

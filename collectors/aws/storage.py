@@ -4,10 +4,11 @@ from collectors.base import BaseCollector
 
 
 class AWSStorageCollector(BaseCollector):
-    def __init__(self, session: boto3.Session):
+    def __init__(self, session: boto3.Session, collect_global: bool = True):
         super().__init__()
         self.session = session
         self.category = "storage"
+        self.collect_global = collect_global
 
     def collect(self) -> dict:
         s3 = self.session.client("s3")
@@ -17,10 +18,10 @@ class AWSStorageCollector(BaseCollector):
         dynamodb = self.session.client("dynamodb")
         redshift = self.session.client("redshift")
         elasticache = self.session.client("elasticache")
+        fsx = self.session.client("fsx")
 
         try:
-            buckets_resp = s3.list_buckets()
-            buckets = buckets_resp.get("Buckets", [])
+            buckets = s3.list_buckets().get("Buckets", []) if self.collect_global else []
             bucket_details = []
 
             for bucket in buckets:
@@ -133,9 +134,16 @@ class AWSStorageCollector(BaseCollector):
             self.errors.append({"action": "describe_dynamodb_tables", "error": str(e)})
 
         try:
-            self.results["redshift_clusters"] = redshift.describe_clusters()["Clusters"]
+            clusters = redshift.describe_clusters()["Clusters"]
+            self.results["redshift_clusters"] = clusters
+            self.results["redshift_ssl"] = self._collect_redshift_ssl(redshift, clusters)
         except ClientError as e:
             self.errors.append({"action": "describe_redshift_clusters", "error": str(e)})
+
+        try:
+            self.results["fsx_file_systems"] = fsx.describe_file_systems()["FileSystems"]
+        except ClientError as e:
+            self.errors.append({"action": "describe_fsx_file_systems", "error": str(e)})
 
         try:
             self.results["elasticache_clusters"] = elasticache.describe_cache_clusters()["CacheClusters"]
@@ -143,3 +151,27 @@ class AWSStorageCollector(BaseCollector):
             self.errors.append({"action": "describe_cache_clusters", "error": str(e)})
 
         return self.results
+
+    def _collect_redshift_ssl(self, redshift, clusters) -> list:
+        ssl = []
+        for cluster in clusters:
+            wanted = {"require_ssl": None, "use_fips_ssl": None}
+            for group in cluster.get("ClusterParameterGroups", []):
+                name = group.get("ParameterGroupName")
+                if not name:
+                    continue
+                try:
+                    params = redshift.describe_cluster_parameters(
+                        ParameterGroupName=name)["Parameters"]
+                except ClientError:
+                    continue
+                for param in params:
+                    key = param.get("ParameterName")
+                    if key in wanted:
+                        wanted[key] = param.get("ParameterValue") == "true"
+            ssl.append({
+                "ClusterIdentifier": cluster.get("ClusterIdentifier"),
+                "require_ssl": wanted["require_ssl"],
+                "use_fips_ssl": wanted["use_fips_ssl"],
+            })
+        return ssl

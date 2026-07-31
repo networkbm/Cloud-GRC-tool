@@ -57,7 +57,6 @@ class GCPMonitoringCollector(BaseCollector):
                 self.errors.append({"action": "notification_channels", "error": str(e)})
 
             try:
-                org_name = f"projects/{self.project_id}"
                 findings = []
                 request = securitycenter_v1.ListFindingsRequest(
                     parent=f"projects/{self.project_id}/sources/-",

@@ -3,6 +3,8 @@ import zipfile
 from pathlib import Path
 from datetime import datetime
 
+from _version import VERSION
+
 
 class EvidencePackager:
     def __init__(self, base_dir: Path = None):
@@ -11,7 +13,7 @@ class EvidencePackager:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.manifest = {
             "tool": "CloudGRC",
-            "version": "1.0.0",
+            "version": VERSION,
             "generated_at": datetime.utcnow().isoformat() + "Z",
             "files": [],
             "summary": {},

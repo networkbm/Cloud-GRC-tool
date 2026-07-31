@@ -3,7 +3,6 @@ from collectors.base import BaseCollector
 try:
     from google.cloud import iam_admin_v1
     from google.cloud import resourcemanager_v3
-    import google.auth
 except ImportError:
     pass
 
@@ -52,7 +51,6 @@ class GCPIAMCollector(BaseCollector):
                 self.errors.append({"action": "service_accounts", "error": str(e)})
 
             try:
-                project = rm_client.get_project(name=f"projects/{self.project_id}")
                 policy = rm_client.get_iam_policy(resource=f"projects/{self.project_id}")
                 bindings = []
                 for binding in policy.bindings:

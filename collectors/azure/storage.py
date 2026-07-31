@@ -33,11 +33,14 @@ class AzureStorageCollector(BaseCollector):
                         "encryption": {
                             "services": str(a.encryption.services) if a.encryption else None,
                             "key_source": a.encryption.key_source if a.encryption else None,
+                            "require_infrastructure_encryption": (
+                                a.encryption.require_infrastructure_encryption if a.encryption else None),
                         },
                         "network_rule_set": {
                             "default_action": a.network_rule_set.default_action if a.network_rule_set else None,
                         },
                         "allow_blob_public_access": a.allow_blob_public_access,
+                        "allow_shared_key_access": a.allow_shared_key_access,
                     }
                     for a in accounts
                 ]
@@ -62,14 +65,57 @@ class AzureStorageCollector(BaseCollector):
             try:
                 sql_client = SqlManagementClient(self.credential, self.subscription_id)
                 servers = list(sql_client.servers.list())
-                self.results["sql_servers"] = [s.as_dict() for s in servers]
 
-                databases = []
+                def _state_enabled(value):
+                    if value is None:
+                        return None
+                    return str(getattr(value, "value", value)).lower() == "enabled"
+
+                servers_out = []
+                databases_out = []
                 for srv in servers:
                     rg = srv.id.split("/")[4]
-                    for db in sql_client.databases.list_by_server(rg, srv.name):
-                        databases.append(db.as_dict())
-                self.results["sql_databases"] = databases
+
+                    auditing = None
+                    try:
+                        pol = sql_client.server_blob_auditing_policies.get(rg, srv.name)
+                        auditing = _state_enabled(getattr(pol, "state", None))
+                    except Exception:
+                        pass
+
+                    ad_admin = None
+                    try:
+                        admins = list(sql_client.server_azure_ad_administrators.list_by_server(rg, srv.name))
+                        ad_admin = len(admins) > 0
+                    except Exception:
+                        pass
+
+                    servers_out.append({
+                        "name": srv.name,
+                        "resource_group": rg,
+                        "public_network_access": srv.public_network_access,
+                        "minimal_tls_version": srv.minimal_tls_version,
+                        "auditing_enabled": auditing,
+                        "ad_admin_configured": ad_admin,
+                    })
+
+                    try:
+                        for db in sql_client.databases.list_by_server(rg, srv.name):
+                            tde = None
+                            try:
+                                tde_list = list(sql_client.transparent_data_encryptions.list_by_database(
+                                    rg, srv.name, db.name))
+                                if tde_list:
+                                    tde = _state_enabled(getattr(tde_list[0], "state", None))
+                            except Exception:
+                                pass
+                            databases_out.append({
+                                "name": db.name, "server": srv.name, "tde_enabled": tde})
+                    except Exception:
+                        pass
+
+                self.results["sql_servers"] = servers_out
+                self.results["sql_databases"] = databases_out
             except Exception as e:
                 self.errors.append({"action": "sql_servers", "error": str(e)})
 

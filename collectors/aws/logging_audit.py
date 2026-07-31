@@ -4,10 +4,11 @@ from collectors.base import BaseCollector
 
 
 class AWSLoggingCollector(BaseCollector):
-    def __init__(self, session: boto3.Session):
+    def __init__(self, session: boto3.Session, collect_global: bool = True):
         super().__init__()
         self.session = session
         self.category = "logging"
+        self.collect_global = collect_global
 
     def collect(self) -> dict:
         cloudtrail = self.session.client("cloudtrail")
@@ -15,8 +16,9 @@ class AWSLoggingCollector(BaseCollector):
         config = self.session.client("config")
 
         try:
-            trails = cloudtrail.describe_trails(includeShadowTrails=True)
             trail_details = []
+            trails = ({"trailList": []} if not self.collect_global
+                      else cloudtrail.describe_trails(includeShadowTrails=True))
             for trail in trails["trailList"]:
                 detail = dict(trail)
                 try:
@@ -82,7 +84,9 @@ class AWSLoggingCollector(BaseCollector):
             self.errors.append({"action": "describe_configuration_aggregators", "error": str(e)})
 
         try:
-            self.results["cloudtrail_event_data_stores"] = cloudtrail.list_event_data_stores()["EventDataStores"]
+            self.results["cloudtrail_event_data_stores"] = (
+                cloudtrail.list_event_data_stores()["EventDataStores"]
+                if self.collect_global else [])
         except ClientError as e:
             self.errors.append({"action": "list_event_data_stores", "error": str(e)})
 

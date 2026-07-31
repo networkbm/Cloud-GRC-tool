@@ -4,10 +4,11 @@ from collectors.base import BaseCollector
 
 
 class AWSNetworkCollector(BaseCollector):
-    def __init__(self, session: boto3.Session):
+    def __init__(self, session: boto3.Session, collect_global: bool = True):
         super().__init__()
         self.session = session
         self.category = "network"
+        self.collect_global = collect_global
 
     def collect(self) -> dict:
         ec2 = self.session.client("ec2")
@@ -87,6 +88,12 @@ class AWSNetworkCollector(BaseCollector):
             self.errors.append({"action": "describe_vpc_endpoints", "error": str(e)})
 
         try:
+            ice = ec2.describe_instance_connect_endpoints()
+            self.results["instance_connect_endpoints"] = ice["InstanceConnectEndpoints"]
+        except ClientError as e:
+            self.errors.append({"action": "describe_instance_connect_endpoints", "error": str(e)})
+
+        try:
             self.results["transit_gateways"] = ec2.describe_transit_gateways()["TransitGateways"]
         except ClientError as e:
             self.errors.append({"action": "describe_transit_gateways", "error": str(e)})
@@ -117,15 +124,16 @@ class AWSNetworkCollector(BaseCollector):
 
         try:
             zones = []
-            paginator = route53.get_paginator("list_hosted_zones")
-            for page in paginator.paginate():
-                zones.extend(page["HostedZones"])
+            if self.collect_global:
+                paginator = route53.get_paginator("list_hosted_zones")
+                for page in paginator.paginate():
+                    zones.extend(page["HostedZones"])
             self.results["route53_hosted_zones"] = zones
         except ClientError as e:
             self.errors.append({"action": "list_hosted_zones", "error": str(e)})
 
         try:
-            dist = cloudfront.list_distributions().get("DistributionList", {})
+            dist = cloudfront.list_distributions().get("DistributionList", {}) if self.collect_global else {}
             self.results["cloudfront_distributions"] = dist.get("Items", [])
         except ClientError as e:
             self.errors.append({"action": "list_distributions", "error": str(e)})

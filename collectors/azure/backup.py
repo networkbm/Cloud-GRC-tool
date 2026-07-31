@@ -19,16 +19,25 @@ class AzureBackupCollector(BaseCollector):
             rs_client = RecoveryServicesClient(self.credential, self.subscription_id)
 
             try:
-                vaults = list(rs_client.vaults.list_by_subscription_id())
-                self.results["recovery_services_vaults"] = [
-                    {
+                vaults_out = []
+                for v in rs_client.vaults.list_by_subscription_id():
+                    rg = v.id.split("/")[4]
+                    soft_delete = None
+                    try:
+                        cfg = rs_client.backup_resource_vault_configs.get(v.name, rg)
+                        state = getattr(getattr(cfg, "properties", cfg), "soft_delete_feature_state", None)
+                        if state is not None:
+                            soft_delete = str(getattr(state, "value", state)).lower() in ("enabled", "alwayson")
+                    except Exception:
+                        pass
+                    vaults_out.append({
                         "name": v.name,
                         "location": v.location,
                         "sku": v.sku.name if v.sku else None,
                         "provisioning_state": v.properties.provisioning_state if v.properties else None,
-                    }
-                    for v in vaults
-                ]
+                        "soft_delete_enabled": soft_delete,
+                    })
+                self.results["recovery_services_vaults"] = vaults_out
             except Exception as e:
                 self.errors.append({"action": "recovery_services_vaults", "error": str(e)})
 

@@ -59,7 +59,8 @@ class AzureNetworkCollector(BaseCollector):
                 self.results["public_ip_addresses"] = [
                     {"name": p.name, "location": p.location,
                      "ip_address": p.ip_address,
-                     "allocation_method": p.public_ip_allocation_method}
+                     "allocation_method": p.public_ip_allocation_method,
+                     "associated": p.ip_configuration is not None}
                     for p in pips
                 ]
             except Exception as e:

@@ -29,6 +29,7 @@ class AzureEncryptionCollector(BaseCollector):
                         "enabled_for_deployment": v.properties.enabled_for_deployment if v.properties else None,
                         "soft_delete_enabled": v.properties.enable_soft_delete if v.properties else None,
                         "purge_protection_enabled": v.properties.enable_purge_protection if v.properties else None,
+                        "rbac_authorization": v.properties.enable_rbac_authorization if v.properties else None,
                         "network_acls": {
                             "default_action": v.properties.network_acls.default_action if v.properties and v.properties.network_acls else None,
                         },

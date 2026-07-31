@@ -1,17 +1,11 @@
-"""
-CloudGRC assessment report — turns raw PASS/FAIL/N-A results into:
-
-  1. a summary + per-control compliance rollup,
-  2. an audit deliverable on disk (assessment.json + assessment.csv),
-  3. per-resource verdicts annotated back into each evidence file.
-
-All three surfaces read from the same result list produced by analyzers.checks.
-"""
+"""Turns PASS/FAIL/N-A results into summary rollups, assessment.json/csv, and per-file annotations."""
 
 import csv
 import json
 from pathlib import Path
 from datetime import datetime, timezone
+
+from _version import VERSION
 
 
 SEV_LEVELS = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
@@ -104,7 +98,7 @@ def write_assessment(output_dir: Path, results: list):
     """Write assessment.json and assessment.csv to the evidence directory."""
     report = {
         "tool": "CloudGRC",
-        "version": "1.0.0",
+        "version": VERSION,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "summary": summarize(results),
         "by_family": by_family(results),
@@ -120,11 +114,14 @@ def write_assessment(output_dir: Path, results: list):
     with open(csv_path, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["status", "severity", "cloud", "category",
-                         "control", "resource", "check", "detail"])
+                         "control", "controls", "resource", "check", "detail",
+                         "rationale", "assessor_note"])
         for r in results:
             writer.writerow([
                 r["status"], r.get("severity") or "", r["cloud"], r["category"],
-                r["control"], r["resource"], r["check"], r["detail"],
+                r["control"], "; ".join(r.get("controls") or [r["control"]]),
+                r["resource"], r["check"], r["detail"],
+                r.get("rationale") or "", r.get("assessor_note") or "",
             ])
 
     return json_path, csv_path

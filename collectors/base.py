@@ -3,6 +3,8 @@ from pathlib import Path
 from datetime import datetime
 import json
 
+from _version import VERSION
+
 
 FEDRAMP_CONTROL_MAP = {
     "iam":         ["AC-2", "AC-3", "AC-6", "IA-2", "IA-2(1)", "IA-5"],
@@ -14,6 +16,9 @@ FEDRAMP_CONTROL_MAP = {
     "monitoring":  ["SI-4", "SI-4(2)", "AU-6", "IR-5"],
     "vulnerability": ["SI-2", "SI-2(2)", "RA-5", "RA-5(2)"],
     "backup":      ["CP-9", "CP-9(1)", "CP-10"],
+    "host":        ["AC-3", "AC-5", "AC-6", "AC-10", "AC-12", "CM-7", "CM-8", "CM-14",
+                    "SC-8", "SC-10", "SC-13", "SC-21", "SC-45", "SI-3", "SI-4", "SI-6", "SI-16"],
+    "ai":          ["AU-2", "AU-3", "AU-12", "SI-4", "SI-10", "SC-12", "SC-28"],
 }
 
 
@@ -22,6 +27,7 @@ class BaseCollector(ABC):
         self.results = {}
         self.errors = []
         self.category = ""
+        self.region = None
 
     @abstractmethod
     def collect(self) -> dict:
@@ -33,16 +39,18 @@ class BaseCollector(ABC):
     def export(self, output_dir: Path) -> Path:
         output_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-        filename = f"{self.category}_{timestamp}.json"
+        region_tag = f"_{self.region}" if self.region else ""
+        filename = f"{self.category}{region_tag}_{timestamp}.json"
         filepath = output_dir / filename
 
         package = {
             "metadata": {
                 "category": self.category,
+                "region": self.region,
                 "fedramp_controls": self.get_fedramp_controls(),
                 "collected_at": datetime.utcnow().isoformat() + "Z",
                 "tool": "CloudGRC",
-                "version": "1.0.0",
+                "version": VERSION,
             },
             "data": self.results,
             "errors": self.errors,

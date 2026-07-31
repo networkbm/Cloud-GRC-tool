@@ -57,6 +57,21 @@ class AWSComputeCollector(BaseCollector):
             paginator = elbv2.get_paginator("describe_load_balancers")
             for page in paginator.paginate():
                 lbs.extend(page["LoadBalancers"])
+            for lb in lbs:
+                arn = lb.get("LoadBalancerArn")
+                if not arn:
+                    continue
+                try:
+                    attrs = elbv2.describe_load_balancer_attributes(
+                        LoadBalancerArn=arn)["Attributes"]
+                    lb["Attributes"] = {a["Key"]: a["Value"] for a in attrs}
+                except ClientError:
+                    lb["Attributes"] = {}
+                try:
+                    lb["Listeners"] = elbv2.describe_listeners(
+                        LoadBalancerArn=arn)["Listeners"]
+                except ClientError:
+                    lb["Listeners"] = []
             self.results["load_balancers"] = lbs
         except ClientError as e:
             self.errors.append({"action": "describe_load_balancers", "error": str(e)})
