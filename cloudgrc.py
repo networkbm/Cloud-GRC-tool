@@ -504,6 +504,11 @@ def interactive_flow():
             HOST_MODE = True
         console.print()
 
+        if DEMO_MODE:
+            console.print("  [yellow]DEMO MODE[/] — No cloud credentials required.\n")
+            available = _print_credentials()
+            return list(available), [key for key, _, _ in CATEGORIES]
+
         if HOST_ONLY:
             nav = _confirm_nav("Collect OS evidence from this machine?")
             if nav == "back":
@@ -512,11 +517,8 @@ def interactive_flow():
                 return None
             return [], []
 
-        if DEMO_MODE:
-            console.print("  [yellow]DEMO MODE[/] — No cloud credentials required.\n")
-
         available = _print_credentials()
-        if not available and not DEMO_MODE:
+        if not available:
             console.print("  [red]No cloud credentials detected.[/] "
                           "[dim]Configure AWS/Azure/GCP, or choose OS / Demo from the menu.[/]\n")
             continue
