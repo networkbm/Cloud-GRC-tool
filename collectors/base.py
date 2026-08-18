@@ -8,10 +8,10 @@ from _version import VERSION
 
 FEDRAMP_CONTROL_MAP = {
     "iam":         ["AC-2", "AC-3", "AC-6", "IA-2", "IA-2(1)", "IA-5"],
-    "network":     ["SC-7", "SC-7(3)", "AC-4", "CM-7"],
+    "network":     ["SC-7", "SC-7(3)", "AC-4", "CM-7", "AU-12"],
     "storage":     ["SC-28", "SC-28(1)", "AC-3", "AU-9"],
-    "compute":     ["CM-2", "CM-6", "SI-2", "SC-28"],
-    "logging":     ["AU-2", "AU-3", "AU-9", "AU-12", "SI-4"],
+    "compute":     ["CM-2", "CM-6", "SI-2", "SI-7", "SC-28"],
+    "logging":     ["AU-2", "AU-3", "AU-9", "AU-11", "AU-12", "SI-4"],
     "encryption":  ["SC-12", "SC-13", "SC-28", "SC-28(1)"],
     "monitoring":  ["SI-4", "SI-4(2)", "AU-6", "IR-5"],
     "vulnerability": ["SI-2", "SI-2(2)", "RA-5", "RA-5(2)"],

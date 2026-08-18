@@ -1,4 +1,5 @@
 from collectors.base import BaseCollector
+from collectors.azure.util import enum_val, resource_group
 
 try:
     from azure.mgmt.recoveryservices import RecoveryServicesClient
@@ -21,15 +22,19 @@ class AzureBackupCollector(BaseCollector):
             try:
                 vaults_out = []
                 for v in rs_client.vaults.list_by_subscription_id():
-                    rg = v.id.split("/")[4]
+                    rg = resource_group(v.id)
                     soft_delete = None
-                    try:
-                        cfg = rs_client.backup_resource_vault_configs.get(v.name, rg)
-                        state = getattr(getattr(cfg, "properties", cfg), "soft_delete_feature_state", None)
-                        if state is not None:
-                            soft_delete = str(getattr(state, "value", state)).lower() in ("enabled", "alwayson")
-                    except Exception:
-                        pass
+                    if rg:
+                        try:
+                            cfg = rs_client.backup_resource_vault_configs.get(v.name, rg)
+                            state = getattr(getattr(cfg, "properties", cfg), "soft_delete_feature_state", None)
+                            if state is not None:
+                                soft_delete = str(enum_val(state)).lower() in ("enabled", "alwayson")
+                        except Exception as e:
+                            self.errors.append({
+                                "action": f"backup_vault_config:{v.name}",
+                                "error": str(e),
+                            })
                     vaults_out.append({
                         "name": v.name,
                         "location": v.location,
@@ -46,17 +51,43 @@ class AzureBackupCollector(BaseCollector):
                 policies = []
                 protected_items = []
                 for v in rs_client.vaults.list_by_subscription_id():
-                    rg = v.id.split("/")[4]
+                    rg = resource_group(v.id)
+                    if not rg:
+                        continue
                     try:
                         for p in backup_client.backup_policies.list(v.name, rg):
-                            policies.append(p.as_dict())
-                    except Exception:
-                        pass
+                            policies.append({
+                                "name": p.name,
+                                "backup_management_type": enum_val(
+                                    getattr(p, "backup_management_type", None)
+                                ),
+                            })
+                    except Exception as e:
+                        self.errors.append({
+                            "action": f"backup_policies:{v.name}",
+                            "error": str(e),
+                        })
                     try:
                         for i in backup_client.backup_protected_items.list(v.name, rg):
-                            protected_items.append(i.as_dict())
-                    except Exception:
-                        pass
+                            raw = i.as_dict() if hasattr(i, "as_dict") else {}
+                            props = raw.get("properties") if isinstance(raw.get("properties"), dict) else {}
+                            protected_items.append({
+                                "name": i.name,
+                                "protected_item_type": enum_val(
+                                    getattr(i, "protected_item_type", None)
+                                ) or props.get("protectedItemType") or props.get("backupManagementType"),
+                                "source_resource_id": (
+                                    getattr(i, "virtual_machine_id", None)
+                                    or props.get("virtualMachineId")
+                                    or props.get("sourceResourceId")
+                                    or props.get("friendlyName")
+                                ),
+                            })
+                    except Exception as e:
+                        self.errors.append({
+                            "action": f"backup_protected_items:{v.name}",
+                            "error": str(e),
+                        })
                 self.results["backup_policies"] = policies
                 self.results["backup_protected_items"] = protected_items
             except Exception as e:

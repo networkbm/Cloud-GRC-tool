@@ -85,7 +85,7 @@ def detect_credentials():
     if DEMO_MODE:
         return {
             "AWS":   (True,  "Account: 123456789012 [demo]"),
-            "Azure": (True,  "Subscription: demo-sub-00000001 [demo]"),
+            "Azure": (True,  "Subscriptions: 2 [demo]"),
             "GCP":   (True,  "Project: my-demo-project [demo]"),
         }
 
@@ -113,7 +113,7 @@ def detect_credentials():
                 subs = list(SubscriptionClient(credential).subscriptions.list())
             finally:
                 _sys.stderr = _stderr
-        results["Azure"] = (True, f"Subscription: {subs[0].subscription_id}") if subs else (False, "No subscriptions found")
+        results["Azure"] = (True, f"{len(subs)} subscription(s)") if subs else (False, "No subscriptions found")
     except Exception as e:
         results["Azure"] = (False, _cred_error(e))
 
@@ -168,6 +168,51 @@ def get_aws_regions():
     return [default] if default else [None]
 
 
+def build_azure_collectors(credential, subscription_id: str, categories: list, collect_entra: bool = True):
+    from collectors.azure.iam import AzureIAMCollector
+    from collectors.azure.network import AzureNetworkCollector
+    from collectors.azure.storage import AzureStorageCollector
+    from collectors.azure.compute import AzureComputeCollector
+    from collectors.azure.logging_audit import AzureLoggingCollector
+    from collectors.azure.encryption import AzureEncryptionCollector
+    from collectors.azure.monitoring import AzureMonitoringCollector
+    from collectors.azure.vulnerability import AzureVulnerabilityCollector
+    from collectors.azure.backup import AzureBackupCollector
+    from collectors.azure.ai import AzureAICollector
+    all_c = {
+        "iam": AzureIAMCollector(credential, subscription_id, collect_entra=collect_entra),
+        "network": AzureNetworkCollector(credential, subscription_id),
+        "storage": AzureStorageCollector(credential, subscription_id),
+        "compute": AzureComputeCollector(credential, subscription_id),
+        "logging": AzureLoggingCollector(credential, subscription_id),
+        "encryption": AzureEncryptionCollector(credential, subscription_id),
+        "monitoring": AzureMonitoringCollector(credential, subscription_id),
+        "vulnerability": AzureVulnerabilityCollector(credential, subscription_id),
+        "backup": AzureBackupCollector(credential, subscription_id),
+        "ai": AzureAICollector(credential, subscription_id),
+    }
+    return {k: v for k, v in all_c.items() if k in categories}
+
+
+def get_azure_subscription_ids(credential):
+    import os
+    from azure.mgmt.subscription import SubscriptionClient
+    listed = []
+    for s in SubscriptionClient(credential).subscriptions.list():
+        state = str(getattr(s, "state", "") or "").lower()
+        if state in ("", "enabled", "warned"):
+            listed.append(s.subscription_id)
+    requested = _arg_list("subscriptions")
+    env_id = os.environ.get("AZURE_SUBSCRIPTION_ID")
+    if requested:
+        if "all" in requested:
+            return listed
+        return requested
+    if env_id:
+        return [env_id]
+    return listed
+
+
 def get_collectors(cloud: str, categories: list):
     if DEMO_MODE:
         from collectors.mock import get_mock_collectors
@@ -179,26 +224,11 @@ def get_collectors(cloud: str, categories: list):
 
     elif cloud == "Azure":
         from azure.identity import DefaultAzureCredential
-        from azure.mgmt.subscription import SubscriptionClient
-        from collectors.azure.iam import AzureIAMCollector
-        from collectors.azure.network import AzureNetworkCollector
-        from collectors.azure.storage import AzureStorageCollector
-        from collectors.azure.compute import AzureComputeCollector
-        from collectors.azure.logging_audit import AzureLoggingCollector
-        from collectors.azure.encryption import AzureEncryptionCollector
-        from collectors.azure.monitoring import AzureMonitoringCollector
-        from collectors.azure.vulnerability import AzureVulnerabilityCollector
-        from collectors.azure.backup import AzureBackupCollector
         cred = DefaultAzureCredential()
-        subs = list(SubscriptionClient(cred).subscriptions.list())
-        sub_id = subs[0].subscription_id if subs else None
-        all_c = {
-            "iam": AzureIAMCollector(cred, sub_id), "network": AzureNetworkCollector(cred, sub_id),
-            "storage": AzureStorageCollector(cred, sub_id), "compute": AzureComputeCollector(cred, sub_id),
-            "logging": AzureLoggingCollector(cred, sub_id), "encryption": AzureEncryptionCollector(cred, sub_id),
-            "monitoring": AzureMonitoringCollector(cred, sub_id), "vulnerability": AzureVulnerabilityCollector(cred, sub_id),
-            "backup": AzureBackupCollector(cred, sub_id),
-        }
+        sub_ids = get_azure_subscription_ids(cred)
+        sub_id = sub_ids[0] if sub_ids else None
+        all_c = build_azure_collectors(cred, sub_id, categories)
+        return {k: v for k, v in all_c.items() if k in categories}
 
     elif cloud == "GCP":
         import google.auth
@@ -319,9 +349,64 @@ def collect_aws(categories: list, packager: EvidencePackager) -> list:
     } for category, a in agg.items()]
 
 
+def collect_azure(categories: list, packager: EvidencePackager) -> list:
+    from azure.identity import DefaultAzureCredential
+    cred = DefaultAzureCredential()
+    sub_ids = get_azure_subscription_ids(cred)
+    if not sub_ids:
+        console.print("  [red]No Azure subscriptions found.[/]")
+        return []
+
+    cloud_dir = packager.output_dir / "azure"
+    cloud_dir.mkdir(parents=True, exist_ok=True)
+    console.print(f"  [dim]Subscriptions: {', '.join(sub_ids)}[/]")
+
+    agg = {}
+    for idx, sub_id in enumerate(sub_ids):
+        is_primary = idx == 0
+        collectors = build_azure_collectors(cred, sub_id, categories, collect_entra=is_primary)
+        label = (sub_id[:8] + "…") if len(sub_id) > 8 else sub_id
+
+        with Progress(
+            TextColumn(f"  [bold cyan]Azure {label:<14}[/]"),
+            BarColumn(bar_width=34),
+            TaskProgressColumn(),
+            console=console,
+            transient=False,
+        ) as progress:
+            task = progress.add_task("", total=len(collectors))
+            for category, collector in collectors.items():
+                progress.update(task)
+                collector.region = sub_id
+                a = agg.setdefault(category, {"records": 0, "errors": 0,
+                                              "subs": set(), "controls": ""})
+                try:
+                    data = collector.collect()
+                    filepath = collector.export(cloud_dir)
+                    packager.add_file(filepath, "Azure", category)
+                    a["records"] += sum(len(v) if isinstance(v, (list, dict)) else 1
+                                        for v in data.values() if v)
+                    a["errors"] += len(collector.errors)
+                    a["subs"].add(sub_id)
+                    a["controls"] = ", ".join(collector.get_fedramp_controls())
+                except Exception:
+                    a["errors"] += 1
+                progress.advance(task)
+
+    return [{
+        "cloud": "Azure", "category": category,
+        "status": "OK" if a["errors"] == 0 else "WARN",
+        "records": a["records"], "errors": a["errors"],
+        "fedramp_controls": a["controls"],
+        "file": f"{len(a['subs'])} subscription(s)",
+    } for category, a in agg.items()]
+
+
 def collect_cloud(cloud: str, categories: list, packager: EvidencePackager) -> list:
     if not DEMO_MODE and cloud == "AWS":
         return collect_aws(categories, packager)
+    if not DEMO_MODE and cloud == "Azure":
+        return collect_azure(categories, packager)
 
     collectors = get_collectors(cloud, categories)
     summary_rows = []
@@ -673,6 +758,8 @@ def main():
     assessment_json, assessment_csv = report_mod.write_assessment(packager.output_dir, results)
     packager.add_file(assessment_json, "-", "assessment")
     packager.add_file(assessment_csv, "-", "assessment")
+    for path in report_mod.write_control_families(packager.output_dir, results):
+        packager.add_file(path, "-", "controls")
     packager.manifest["summary"] = report_mod.summarize(results)
     packager.write_manifest()
     zip_path = packager.zip_package()
@@ -681,7 +768,7 @@ def main():
 
     cat_stats = {}
     for r in results:
-        key = (r["cloud"], r["category"])
+        key = (r["cloud"].upper(), r["category"])
         d = cat_stats.setdefault(key, {"PASS": 0, "FAIL": 0, "NA": 0,
                                        "CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0})
         if r["status"] == "PASS":
@@ -715,7 +802,7 @@ def main():
             "[red]✗ FAIL[/]"
         )
 
-        d = cat_stats.get((row["cloud"], row["category"]), {})
+        d = cat_stats.get((row["cloud"].upper(), row["category"]), {})
         passed = d.get("PASS", 0)
         failed = d.get("FAIL", 0)
         evaluated = passed + failed
@@ -892,6 +979,7 @@ def main():
         f"  [white]Compliance:[/] {compliance_line}\n"
         f"  [white]Directory: [/] {packager.output_dir}\n"
         f"  [white]Assessment:[/] [cyan]assessment.json[/] · [cyan]assessment.csv[/]\n"
+        f"  [white]By control:[/] [cyan]controls/[/]  (AC · AU · CA · CM · CP · IA · IR · RA · SC · SI)\n"
         f"  [white]ZIP file:  [/] [cyan]{zip_path}[/]",
         title="Output",
         border_style="green",

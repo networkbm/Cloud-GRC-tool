@@ -777,31 +777,78 @@ class MockCollector(BaseCollector):
              "role_type": "CustomRole", "permissions": [{"actions": ["*"], "not_actions": []}]},
         ]
         self.results["classic_administrators"] = [
-            {"properties": {"emailAddress": "legacy-admin@contoso.com", "role": "CoAdministrator"}},
+            {"email": "legacy-admin@contoso.com", "role": "CoAdministrator"},
         ]
+        self.results["users"] = [
+            {"id": "user-alice", "name": "alice@contoso.com", "UserName": "alice@contoso.com",
+             "userType": "Member", "MFAEnabled": True, "isAdmin": True},
+            {"id": "guest-vendor-bob", "name": "bob@external.com", "UserName": "bob@external.com",
+             "userType": "Guest", "MFAEnabled": False, "isAdmin": False},
+        ]
+        self.results["directory_roles"] = [
+            {"role_name": "Global Administrator",
+             "role_template_id": "62e90394-69f5-4237-9190-012177145e10",
+             "member_count": 4, "members": ["alice@contoso.com"]},
+        ]
+        self.results["conditional_access_policies"] = [
+            {"name": "require-mfa-admins", "state": "enabled", "grant_mfa": True},
+        ]
+        self.results["app_credentials"] = [
+            {"app": "prod-deploy-app", "type": "password",
+             "start": "2026-07-01T00:00:00Z", "end": "2027-07-01T00:00:00Z"},
+            {"app": "legacy-ci-app", "type": "password",
+             "start": "2025-01-15T00:00:00Z", "end": "2026-09-01T00:00:00Z"},
+            {"app": "prod-deploy-app", "type": "certificate",
+             "start": "2026-06-01T00:00:00Z", "end": "2027-06-01T00:00:00Z"},
+        ]
+        self.results["pim_eligibility"] = []
+        self.results["password_policy"] = {
+            "platform": "entra",
+            "MinimumPasswordLength": 8,
+            "PasswordReusePrevention": 1,
+            "MaxPasswordAge": 2147483647,
+            "managed_domain_count": 2,
+            "RequireSymbols": True,
+            "RequireNumbers": True,
+            "RequireUppercaseCharacters": True,
+            "RequireLowercaseCharacters": True,
+            "complexity_rule": "3_of_4",
+            "banned_password_check": True,
+            "never_expire_user_count": 1,
+            "domains": [
+                {"id": "contoso.com", "authentication_type": "Managed",
+                 "password_validity_days": 90},
+                {"id": "contoso.onmicrosoft.com", "authentication_type": "Managed",
+                 "password_validity_days": 2147483647},
+            ],
+        }
 
     def _azure_network(self):
         self.results["virtual_networks"] = [
             {"name": "prod-vnet", "location": "eastus", "address_space": ["10.0.0.0/16"],
-             "subnets": ["web", "app", "db"]},
+             "subnets": [
+                 {"name": "web", "vnet": "prod-vnet", "network_security_group": True},
+                 {"name": "app", "vnet": "prod-vnet", "network_security_group": True},
+                 {"name": "db", "vnet": "prod-vnet", "network_security_group": False},
+             ]},
         ]
         self.results["network_security_groups"] = [
-            {"name": "web-nsg", "location": "eastus", "security_rules": [
+            {"name": "web-nsg", "id": "/nsg/web-nsg", "location": "eastus", "security_rules": [
                 {"name": "allow-https", "protocol": "Tcp", "destination_port_range": "443",
                  "source_address_prefix": "Internet", "access": "Allow", "direction": "Inbound",
                  "priority": 100},
             ]},
-            {"name": "mgmt-nsg", "location": "eastus", "security_rules": [
+            {"name": "mgmt-nsg", "id": "/nsg/mgmt-nsg", "location": "eastus", "security_rules": [
                 {"name": "allow-rdp", "protocol": "Tcp", "destination_port_range": "3389",
                  "source_address_prefix": "Internet", "access": "Allow", "direction": "Inbound",
                  "priority": 100},
             ]},
-            {"name": "db-nsg", "location": "eastus", "security_rules": [
+            {"name": "db-nsg", "id": "/nsg/db-nsg", "location": "eastus", "security_rules": [
                 {"name": "allow-sql", "protocol": "Tcp", "destination_port_range": "1433",
                  "source_address_prefix": "Internet", "access": "Allow", "direction": "Inbound",
                  "priority": 110},
             ]},
-            {"name": "legacy-nsg", "location": "eastus", "security_rules": [
+            {"name": "legacy-nsg", "id": "/nsg/legacy-nsg", "location": "eastus", "security_rules": [
                 {"name": "allow-all", "protocol": "*", "destination_port_range": "*",
                  "source_address_prefix": "0.0.0.0/0", "access": "Allow", "direction": "Inbound",
                  "priority": 4096},
@@ -829,18 +876,32 @@ class MockCollector(BaseCollector):
             {"name": "orphan-pip", "location": "eastus", "ip_address": "20.4.5.6", "associated": False},
         ]
         self.results["private_endpoints"] = [
-            {"name": "sql-pe", "location": "eastus"},
+            {"name": "sql-pe", "location": "eastus",
+             "targets": ["/subscriptions/s/resourceGroups/prod-rg/providers/Microsoft.Sql/servers/prod-sql"]},
+            {"name": "st-pe", "location": "eastus",
+             "targets": ["/subscriptions/s/resourceGroups/prod-rg/providers/Microsoft.Storage/storageAccounts/prodassets"]},
         ]
         self.results["ddos_protection_plans"] = []
+        self.results["nsg_flow_logs"] = [
+            {"name": "web-flow", "enabled": True, "target_resource_id": "/nsg/web-nsg",
+             "retention_days": 365},
+            {"name": "mgmt-flow", "enabled": False, "target_resource_id": "/nsg/mgmt-nsg",
+             "retention_days": 0},
+            {"name": "db-flow", "enabled": True, "target_resource_id": "/nsg/db-nsg",
+             "retention_days": 90},
+        ]
 
     def _azure_storage(self):
         self.results["storage_accounts"] = [
-            {"name": name, "location": "eastus", "kind": "StorageV2",
+            {"name": name, "id": f"/subscriptions/s/resourceGroups/prod-rg/providers/Microsoft.Storage/storageAccounts/{name}",
+             "location": "eastus", "kind": "StorageV2",
              "https_only": https, "minimum_tls_version": tls,
              "allow_blob_public_access": pub,
              "allow_shared_key_access": shared,
              "network_rule_set": {"default_action": net},
-             "encryption": {"key_source": ksrc, "require_infrastructure_encryption": infra}}
+             "encryption": {"key_source": ksrc, "require_infrastructure_encryption": infra},
+             "versioning_enabled": name != "legacypublic",
+             "diagnostic_logging": name != "legacypublic"}
             for name, https, tls, pub, net, ksrc, shared, infra in [
                 ("prodassets", True, "TLS1_2", False, "Deny", "Microsoft.Keyvault", False, True),
                 ("prodbackups", True, "TLS1_2", False, "Deny", "Microsoft.Storage", True, False),
@@ -848,16 +909,28 @@ class MockCollector(BaseCollector):
             ]
         ]
         self.results["sql_servers"] = [
-            {"name": "prod-sql", "resource_group": "prod-rg",
+            {"name": "prod-sql", "id": "/subscriptions/s/resourceGroups/prod-rg/providers/Microsoft.Sql/servers/prod-sql",
+             "resource_group": "prod-rg",
              "public_network_access": "Disabled", "minimal_tls_version": "1.2",
-             "auditing_enabled": True, "ad_admin_configured": True},
-            {"name": "legacy-sql", "resource_group": "legacy-rg",
+             "auditing_enabled": True, "ad_admin_configured": True,
+             "ad_only_auth": True, "firewall_allow_all": False},
+            {"name": "legacy-sql", "id": "/subscriptions/s/resourceGroups/legacy-rg/providers/Microsoft.Sql/servers/legacy-sql",
+             "resource_group": "legacy-rg",
              "public_network_access": "Enabled", "minimal_tls_version": "1.0",
-             "auditing_enabled": False, "ad_admin_configured": False},
+             "auditing_enabled": False, "ad_admin_configured": False,
+             "ad_only_auth": False, "firewall_allow_all": True},
         ]
         self.results["sql_databases"] = [
-            {"name": "appdb", "server": "prod-sql", "tde_enabled": True},
-            {"name": "legacydb", "server": "legacy-sql", "tde_enabled": False},
+            {"name": "appdb", "server": "prod-sql", "tde_enabled": True, "pitr_days": 14},
+            {"name": "legacydb", "server": "legacy-sql", "tde_enabled": False, "pitr_days": 3},
+        ]
+        self.results["postgres_flexible_servers"] = [
+            {"name": "prod-pg", "id": "/subscriptions/s/postgres/prod-pg",
+             "public_network_access": "Disabled"},
+        ]
+        self.results["mysql_flexible_servers"] = [
+            {"name": "legacy-mysql", "id": "/subscriptions/s/mysql/legacy-mysql",
+             "public_network_access": "Enabled"},
         ]
         self.results["managed_disks"] = [
             {"name": name, "location": "eastus", "disk_size_gb": 128,
@@ -871,12 +944,15 @@ class MockCollector(BaseCollector):
 
     def _azure_compute(self):
         self.results["virtual_machines"] = [
-            {"name": name, "location": "eastus", "vm_size": "Standard_D2s_v3",
-             "os_type": "Linux", "identity": ident, "zones": zones}
-            for name, ident, zones in [
-                ("prod-web-01", "SystemAssigned", ["1"]),
-                ("prod-app-01", "SystemAssigned", ["2"]),
-                ("legacy-vm", None, []),
+            {"name": name, "id": f"/subscriptions/s/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/{name}",
+             "location": "eastus", "vm_size": "Standard_D2s_v3",
+             "os_type": "Linux", "identity": ident, "zones": zones,
+             "security_type": stype, "secure_boot": boot, "vtpm": vtpm,
+             "patch_mode": patch}
+            for name, ident, zones, stype, boot, vtpm, patch in [
+                ("prod-web-01", "SystemAssigned", ["1"], "TrustedLaunch", True, True, "AutomaticByPlatform"),
+                ("prod-app-01", "SystemAssigned", ["2"], "TrustedLaunch", True, True, "AutomaticByOS"),
+                ("legacy-vm", None, [], "Standard", False, False, "Manual"),
             ]
         ]
         self.results["vm_scale_sets"] = [
@@ -890,12 +966,16 @@ class MockCollector(BaseCollector):
              "enable_rbac": True,
              "api_server_access_profile": {"enable_private_cluster": True,
                                            "authorized_ip_ranges": ["203.0.113.0/24"]},
-             "network_profile": {"network_policy": "azure", "network_plugin": "azure"}},
+             "network_profile": {"network_policy": "azure", "network_plugin": "azure"},
+             "azure_policy": True, "oms_agent": True, "azure_monitor": True,
+             "workload_identity": True, "oidc_issuer": True, "etcd_kms": True},
             {"name": "legacy-aks", "location": "eastus", "kubernetes_version": "1.25",
              "enable_rbac": False,
              "api_server_access_profile": {"enable_private_cluster": False,
                                            "authorized_ip_ranges": []},
-             "network_profile": {"network_policy": None, "network_plugin": "kubenet"}},
+             "network_profile": {"network_policy": None, "network_plugin": "kubenet"},
+             "azure_policy": False, "oms_agent": False, "azure_monitor": False,
+             "workload_identity": False, "oidc_issuer": False, "etcd_kms": False},
         ]
 
     def _azure_logging(self):
@@ -904,22 +984,35 @@ class MockCollector(BaseCollector):
              "logs": [{"category": "Administrative", "enabled": True},
                       {"category": "Security", "enabled": True}]},
         ]
-        self.results["log_profiles"] = [
-            {"name": "default", "locations": ["global"], "categories": ["Write", "Delete", "Action"],
-             "retention_policy": {"enabled": True, "days": 365}},
+        self.results["log_analytics_workspaces"] = [
+            {"name": "prod-law", "retention_days": 365},
+            {"name": "dev-law", "retention_days": 30},
         ]
+        self.results["policy_assignments"] = [
+            {"name": "deny-public-ip", "display_name": "Deny public IP",
+             "enforcement_mode": "Default", "scope": "/subscriptions/s"},
+            {"name": "audit-tls", "display_name": "Audit TLS 1.2",
+             "enforcement_mode": "Default", "scope": "/subscriptions/s"},
+        ]
+        self.results["policy_compliance"] = {"non_compliant": 4}
 
     def _azure_encryption(self):
         self.results["key_vaults"] = [
-            {"name": name, "location": "eastus", "sku": "premium",
+            {"name": name, "id": f"/subscriptions/s/resourceGroups/prod-rg/providers/Microsoft.KeyVault/vaults/{name}",
+             "location": "eastus", "sku": sku,
              "soft_delete_enabled": sd, "purge_protection_enabled": pp,
              "rbac_authorization": rbac,
-             "network_acls": {"default_action": net}}
-            for name, sd, pp, net, rbac in [
-                ("prod-kv", True, True, "Deny", True),
-                ("shared-kv", True, False, "Allow", False),
+             "network_acls": {"default_action": net},
+             "diagnostic_logging": diag,
+             "keys": keys}
+            for name, sku, sd, pp, net, rbac, diag, keys in [
+                ("prod-kv", "premium", True, True, "Deny", True, True,
+                 [{"name": "cmk", "rotation_enabled": True}]),
+                ("shared-kv", "standard", True, False, "Allow", False, False,
+                 [{"name": "legacy-key", "rotation_enabled": False}]),
             ]
         ]
+        self.results["managed_hsms"] = []
 
     def _azure_monitoring(self):
         self.results["metric_alerts"] = [
@@ -927,8 +1020,15 @@ class MockCollector(BaseCollector):
              "scopes": ["/subscriptions/s"]},
         ]
         self.results["activity_log_alerts"] = [
-            {"name": "nsg-changes", "location": "global", "enabled": True, "scopes": ["/subscriptions/s"]},
-            {"name": "policy-changes", "location": "global", "enabled": True, "scopes": ["/subscriptions/s"]},
+            {"name": "nsg-changes", "location": "global", "enabled": True,
+             "scopes": ["/subscriptions/s"],
+             "operations": ["Microsoft.Network/networkSecurityGroups/write"]},
+            {"name": "policy-changes", "location": "global", "enabled": True,
+             "scopes": ["/subscriptions/s"],
+             "operations": ["Microsoft.Authorization/policyAssignments/write"]},
+            {"name": "role-changes", "location": "global", "enabled": True,
+             "scopes": ["/subscriptions/s"],
+             "operations": ["Microsoft.Authorization/roleAssignments/write"]},
         ]
         self.results["action_groups"] = [
             {"name": "secops", "location": "global", "enabled": True,
@@ -943,6 +1043,9 @@ class MockCollector(BaseCollector):
         ]
         self.results["security_auto_provisioning"] = [
             {"name": "default", "properties": {"autoProvision": "On"}},
+        ]
+        self.results["security_contacts"] = [
+            {"name": "default", "emails": 2},
         ]
 
     def _azure_vulnerability(self):
@@ -970,6 +1073,12 @@ class MockCollector(BaseCollector):
             {"name": "sub/cve-2", "properties": {"displayName": "Outdated container base image",
              "status": {"severity": "Low", "code": "Unhealthy"}}},
         ]
+        self.results["container_registries"] = [
+            {"name": "prodacr", "admin_user_enabled": False,
+             "public_network_access": "Disabled", "anonymous_pull_enabled": False},
+            {"name": "legacyacr", "admin_user_enabled": True,
+             "public_network_access": "Enabled", "anonymous_pull_enabled": True},
+        ]
 
     def _azure_backup(self):
         self.results["recovery_services_vaults"] = [
@@ -979,10 +1088,24 @@ class MockCollector(BaseCollector):
              "provisioning_state": "Succeeded", "soft_delete_enabled": False},
         ]
         self.results["backup_policies"] = [
-            {"name": "DefaultPolicy", "properties": {"backupManagementType": "AzureIaasVM"}},
+            {"name": "DefaultPolicy", "backup_management_type": "AzureIaasVM"},
         ]
         self.results["backup_protected_items"] = [
-            {"name": "prod-web-01", "properties": {"protectedItemType": "Microsoft.Compute/virtualMachines"}},
+            {"name": "prod-web-01",
+             "protected_item_type": "Microsoft.Compute/virtualMachines",
+             "source_resource_id": "/subscriptions/s/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/prod-web-01"},
+        ]
+
+    def _azure_ai(self):
+        self.results["openai_accounts"] = [
+            {"name": "prod-openai", "kind": "OpenAI",
+             "public_network_access": "Disabled", "disable_local_auth": True,
+             "encryption_key_source": "Microsoft.Keyvault",
+             "rai_policies": ["DefaultV2"], "diagnostic_logging": True},
+            {"name": "legacy-openai", "kind": "OpenAI",
+             "public_network_access": "Enabled", "disable_local_auth": False,
+             "encryption_key_source": "Microsoft.CognitiveServices",
+             "rai_policies": [], "diagnostic_logging": False},
         ]
 
 

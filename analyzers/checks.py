@@ -161,9 +161,42 @@ def _az_prop(obj, *names):
     return None
 
 
+def _is_azure(cloud) -> bool:
+    return str(cloud).upper() == "AZURE"
+
+
+def _pe_covers(resource_id_or_name, endpoints) -> bool:
+    needle = str(resource_id_or_name or "").lower()
+    if not needle:
+        return False
+    for pe in endpoints or []:
+        for target in pe.get("targets") or []:
+            t = str(target).lower()
+            if needle in t or t in needle:
+                return True
+    return False
+
+
+def _nsg_all_rules(nsg) -> list:
+    return list(nsg.get("security_rules") or []) + list(nsg.get("default_security_rules") or [])
+
+
+def _nsg_sources(rule) -> list:
+    vals = [rule.get("source_address_prefix")]
+    vals.extend(rule.get("source_address_prefixes") or [])
+    return [str(v).lower() for v in vals if v is not None and str(v) != ""]
+
+
+def _nsg_dports(rule) -> list:
+    vals = [rule.get("destination_port_range")]
+    vals.extend(rule.get("destination_port_ranges") or [])
+    return [v for v in vals if v is not None and str(v) != ""]
+
+
 def check_iam(data: dict, cloud: str) -> list:
     results = []
 
+    # Users without MFA
     for user in data.get("users", []):
         name = user.get("UserName") or user.get("name") or user.get("email", "unknown")
         mfa = user.get("MFAEnabled")
@@ -179,6 +212,7 @@ def check_iam(data: dict, cloud: str) -> list:
                 pass_detail="MFA enabled",
                 fail_detail="MFA not enabled"))
 
+    # Access keys older than 90 days
     for key in data.get("access_keys", []):
         age = _age_days(str(key.get("CreateDate", "")))
         resource = f"key: {key.get('AccessKeyId', 'unknown')} ({key.get('UserName', '')})"
@@ -188,6 +222,7 @@ def check_iam(data: dict, cloud: str) -> list:
             pass_detail=f"Access key is {age} days old",
             fail_detail=f"Access key is {age} days old (>90 day threshold)"))
 
+    # Service account keys (GCP)
     for sa in data.get("service_accounts", []):
         keys = sa.get("keys", [])
         resource = f"service account: {sa.get('email', 'unknown')}"
@@ -197,6 +232,7 @@ def check_iam(data: dict, cloud: str) -> list:
             pass_detail="No user-managed keys — using Workload Identity",
             fail_detail=f"{len(keys)} user-managed key(s) exist — prefer Workload Identity"))
 
+    # Overly broad IAM bindings (GCP)
     for binding in data.get("iam_policy_bindings", []):
         if binding.get("role") in ("roles/owner", "roles/editor"):
             for member in binding.get("members", []):
@@ -209,7 +245,63 @@ def check_iam(data: dict, cloud: str) -> list:
                     fail_detail=f"Primitive role '{binding['role']}' assigned — violates least privilege"))
 
     pp = data.get("password_policy")
-    if pp is not None:
+    # Azure password policy (Entra)
+    if pp is not None and _is_azure(cloud):
+        length = pp.get("MinimumPasswordLength", 0) or 0
+        results.append(_pf(
+            length >= 14, sev="MEDIUM", cloud=cloud, category="iam",
+            resource="entra password policy", check="Password minimum length >= 14", control="IA-5",
+            pass_detail=f"Minimum length is {length}",
+            fail_detail=f"Entra cloud minimum is {length} (FedRAMP baseline is 14; not tenant-configurable)"))
+        reuse = pp.get("PasswordReusePrevention", 0) or 0
+        results.append(_pf(
+            reuse >= 24, sev="LOW", cloud=cloud, category="iam",
+            resource="entra password policy", check="Password reuse prevention >= 24", control="IA-5",
+            pass_detail=f"Remembers last {reuse} passwords",
+            fail_detail=f"Entra remembers {reuse} previous password(s) (FedRAMP baseline is 24; not tenant-configurable)"))
+        if pp.get("managed_domain_count") == 0:
+            results.append(_na(
+                cloud, "iam", "entra password policy",
+                "Password expiry <= 90 days", "IA-5",
+                "No managed verified domain — federated passwords are enforced at the IdP"))
+        elif "MaxPasswordAge" in pp:
+            max_age = pp.get("MaxPasswordAge")
+            never = max_age is None or max_age <= 0 or max_age >= 2147483647
+            results.append(_pf(
+                not never and max_age <= 90, sev="LOW", cloud=cloud, category="iam",
+                resource="entra password policy", check="Password expiry <= 90 days", control="IA-5",
+                pass_detail=f"Managed domain max password age is {max_age} days",
+                fail_detail=(
+                    "Passwords never expire on a managed domain"
+                    if never else
+                    f"Max password age is {max_age} days (FedRAMP baseline is <= 90)"
+                )))
+        results.append(_pf(
+            pp.get("complexity_rule") == "3_of_4" or all([
+                pp.get("RequireSymbols"), pp.get("RequireNumbers"),
+                pp.get("RequireUppercaseCharacters"), pp.get("RequireLowercaseCharacters"),
+            ]),
+            sev="LOW", cloud=cloud, category="iam",
+            resource="entra password policy", check="Password complexity enforced", control="IA-5",
+            pass_detail="Entra requires 3 of 4 character classes on cloud passwords",
+            fail_detail="Password complexity is not enforced"))
+        if "banned_password_check" in pp:
+            results.append(_pf(
+                pp.get("banned_password_check") is True, sev="MEDIUM", cloud=cloud, category="iam",
+                resource="entra password policy",
+                check="Banned password protection enabled", control="IA-5",
+                pass_detail="Microsoft Entra Password Protection (banned list) is enabled",
+                fail_detail="Banned password check is disabled — weak and known-breached passwords are allowed"))
+        if "never_expire_user_count" in pp:
+            n = pp.get("never_expire_user_count") or 0
+            results.append(_pf(
+                n == 0, sev="MEDIUM", cloud=cloud, category="iam",
+                resource="entra password policy",
+                check="No users exempt from password expiry", control="IA-5",
+                pass_detail="No users have DisablePasswordExpiration",
+                fail_detail=f"{n} user(s) have DisablePasswordExpiration — they ignore domain max age"))
+    # AWS password policy
+    elif pp is not None:
         length = pp.get("MinimumPasswordLength", 0) or 0
         results.append(_pf(
             length >= 14, sev="MEDIUM", cloud=cloud, category="iam",
@@ -239,6 +331,7 @@ def check_iam(data: dict, cloud: str) -> list:
             pass_detail="Symbols, numbers, upper and lower case required",
             fail_detail="Password complexity requirements not fully enforced"))
 
+    # Custom IAM policies
     for pol in data.get("custom_policies", []):
         doc = pol.get("PolicyDocument")
         if doc is None:
@@ -255,6 +348,7 @@ def check_iam(data: dict, cloud: str) -> list:
             pass_detail="No full wildcard admin grant",
             fail_detail="Policy grants Action:* on Resource:* — full administrative access"))
 
+    # Root account
     summary = data.get("account_summary")
     if summary is not None:
         results.append(_pf(
@@ -268,6 +362,7 @@ def check_iam(data: dict, cloud: str) -> list:
             pass_detail="No root access keys",
             fail_detail="Root account has access keys — remove them"))
 
+    # Federated identity
     saml = data.get("saml_providers")
     oidc = data.get("oidc_providers")
     if saml is not None or oidc is not None:
@@ -281,6 +376,11 @@ def check_iam(data: dict, cloud: str) -> list:
                         "the approved IdP (e.g. IAM Identity Center or an external IdP)"))
 
     # Azure IAM
+    if _is_azure(cloud) and "users" not in data:
+        results.append(_na(cloud, "iam", "entra: users", "MFA enabled on user", "IA-2(1)",
+                           "Entra MFA registration could not be collected"))
+
+    # Azure classic administrators
     classic = data.get("classic_administrators")
     if classic is not None:
         results.append(_pf(
@@ -290,6 +390,7 @@ def check_iam(data: dict, cloud: str) -> list:
             pass_detail="No classic (co-)administrators",
             fail_detail=f"{len(classic)} classic administrator(s) — legacy over-privileged access"))
 
+    # Azure custom roles
     for role in data.get("role_definitions", []):
         if role.get("role_type") != "CustomRole":
             continue
@@ -301,6 +402,7 @@ def check_iam(data: dict, cloud: str) -> list:
             pass_detail="Custom role scopes specific actions",
             fail_detail="Custom role grants wildcard '*' actions — violates least privilege"))
 
+    # Azure role assignments
     assignments = data.get("role_assignments")
     if assignments is not None:
         AZURE_CONTRIBUTOR_ROLE_ID = "b24988ac-6180-42a0-ab88-20f7382dd24c"
@@ -327,18 +429,109 @@ def check_iam(data: dict, cloud: str) -> list:
             fail_detail=f"{len(sub_owners)} subscription owner(s) — none, or more than 3 "
                         "(too few loses recoverability, too many over-grants control)"))
 
-        guest_priv = [a for a in assignments
-                      if a.get("principal_type") == "User"
-                      and any(pid in (a.get("role_definition_id") or "") for pid in privileged_ids)
-                      and str(a.get("principal_id", "")).lower().startswith("guest")]
+        guest_ids = {
+            str(u.get("id"))
+            for u in (data.get("users") or [])
+            if str(u.get("userType", "")).lower() == "guest"
+        }
+        guest_upns = {
+            str(u.get("UserName") or u.get("name") or "").lower()
+            for u in (data.get("users") or [])
+            if str(u.get("userType", "")).lower() == "guest"
+        }
+        if _is_azure(cloud) and "users" not in data:
+            results.append(_na(
+                cloud, "iam", "subscription: guest privileged access",
+                "No guest accounts with privileged roles", "AC-2",
+                "Entra user directory could not be read — guest status is inconclusive"))
+        else:
+            guest_priv = []
+            for a in assignments:
+                if a.get("principal_type") != "User":
+                    continue
+                if not any(pid in (a.get("role_definition_id") or "") for pid in privileged_ids):
+                    continue
+                pid = str(a.get("principal_id") or "")
+                is_guest = (
+                    pid in guest_ids
+                    or pid.lower().startswith("guest")
+                    or pid.lower() in guest_upns
+                )
+                if is_guest:
+                    guest_priv.append(a)
+            results.append(_pf(
+                len(guest_priv) == 0, sev="HIGH", cloud=cloud, category="iam",
+                resource="subscription: guest privileged access",
+                check="No guest accounts with privileged roles", control="AC-2",
+                pass_detail="No guest principals hold Owner/Contributor/UAA roles",
+                fail_detail=f"{len(guest_priv)} guest account(s) hold privileged roles — review external access"))
+
+    # Azure Global Administrator
+    if "directory_roles" in data:
+        ga = next((
+            r for r in (data.get("directory_roles") or [])
+            if str(r.get("role_template_id") or "") == "62e90394-69f5-4237-9190-012177145e10"
+            or str(r.get("role_name") or "").lower() == "global administrator"
+        ), None)
+        n = (ga or {}).get("member_count", 0) if ga is not None else 0
         results.append(_pf(
-            len(guest_priv) == 0, sev="HIGH", cloud=cloud, category="iam",
-            resource="subscription: guest privileged access",
-            check="No guest accounts with privileged roles", control="AC-2",
-            pass_detail="No guest principals hold Owner/Contributor/UAA roles",
-            fail_detail=f"{len(guest_priv)} guest account(s) hold privileged roles — review external access"))
+            1 <= n <= 5, sev="HIGH", cloud=cloud, category="iam",
+            resource="tenant: Global Administrator",
+            check="Global Administrator count within expected range", control="AC-6",
+            pass_detail=f"{n} Global Administrator(s)",
+            fail_detail=f"{n} Global Administrator(s) — expect 1–5 standing members"))
+
+    # Azure Conditional Access
+    if "conditional_access_policies" in data:
+        enforced_mfa = [
+            p for p in (data.get("conditional_access_policies") or [])
+            if str(p.get("state") or "").lower() == "enabled" and p.get("grant_mfa")
+        ]
+        results.append(_pf(
+            len(enforced_mfa) > 0, sev="HIGH", cloud=cloud, category="iam",
+            resource="tenant: Conditional Access",
+            check="Conditional Access requires MFA", control="IA-2(1)",
+            pass_detail=f"{len(enforced_mfa)} enabled Conditional Access policy(ies) grant MFA",
+            fail_detail="No enabled Conditional Access policy requires MFA"))
+
+    # Azure app registration credentials
+    for cred in data.get("app_credentials", []):
+        app = cred.get("app", "unknown")
+        start = cred.get("start")
+        end = cred.get("end")
+        age = _age_days(str(start)) if start else 0
+        days_left = -_age_days(str(end)) if end else None
+        rotated = (not start or age <= 90)
+        not_expiring = days_left is None or days_left > 30
+        results.append(_pf(
+            rotated and not_expiring, sev="MEDIUM", cloud=cloud, category="iam",
+            resource=f"app credential: {app} ({cred.get('type', 'password')})",
+            check="App registration credential rotated within 90 days", control="IA-5",
+            pass_detail=f"Credential age {age} days" + (f", expires in {days_left} days" if days_left is not None else ""),
+            fail_detail=f"Credential age {age} days" + (
+                f", expires in {days_left} days" if days_left is not None else " (no expiry)"
+            )))
+
+    # Azure PIM
+    if "pim_eligibility" in data:
+        elig = data.get("pim_eligibility") or []
+        owner_elig = any(
+            "8e3af657-a8ff-443c-a75c-2fe8c4bcb635" in str(e.get("role_definition_id") or "")
+            for e in elig)
+        standing_owners = [
+            a for a in (data.get("role_assignments") or [])
+            if "8e3af657-a8ff-443c-a75c-2fe8c4bcb635" in (a.get("role_definition_id") or "")
+            and a.get("principal_type") == "User"
+        ]
+        results.append(_pf(
+            owner_elig or len(standing_owners) == 0, sev="MEDIUM", cloud=cloud, category="iam",
+            resource="subscription: PIM",
+            check="PIM used for privileged Azure RBAC", control="AC-6",
+            pass_detail="Owner eligibility schedules present, or no standing user Owners",
+            fail_detail="Standing user Owner assignments with no PIM eligibility schedules"))
 
     # GCP IAM
+    # Service account key age (GCP)
     for sa in data.get("service_accounts", []):
         for key in sa.get("keys", []):
             age = _age_days(str(key.get("valid_after_time", "")))
@@ -349,6 +542,7 @@ def check_iam(data: dict, cloud: str) -> list:
                 pass_detail=f"Key is {age} days old",
                 fail_detail=f"User-managed key is {age} days old (>90 day threshold)"))
 
+    # Public IAM members (GCP)
     for binding in data.get("iam_policy_bindings", []):
         if _members_public(binding.get("members")):
             results.append(_pf(
@@ -358,6 +552,7 @@ def check_iam(data: dict, cloud: str) -> list:
                 pass_detail="",
                 fail_detail=f"Role {binding.get('role')} granted to allUsers/allAuthenticatedUsers — public access"))
 
+    # GCP custom roles
     for role in data.get("custom_roles", []):
         perms = role.get("included_permissions", [])
         results.append(_pf(
@@ -373,6 +568,7 @@ def check_iam(data: dict, cloud: str) -> list:
 def check_network(data: dict, cloud: str) -> list:
     results = []
 
+    # AWS security groups
     for sg in data.get("security_groups", []):
         name = sg.get("GroupName", sg.get("GroupId", "unknown"))
         open_port = None
@@ -400,6 +596,7 @@ def check_network(data: dict, cloud: str) -> list:
                 pass_detail="Default security group has no rules",
                 fail_detail="Default security group allows traffic — should restrict all"))
 
+    # AWS VPC flow logs
     flow_logs = data.get("flow_logs", [])
     logged_vpcs = {fl.get("ResourceId") for fl in flow_logs}
     for vpc in data.get("vpcs", []):
@@ -413,6 +610,7 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="Flow logs enabled",
             fail_detail="VPC flow logs not enabled"))
 
+    # GCP firewall rules
     for rule in data.get("firewall_rules", []):
         name = rule.get("name", "unknown")
         if rule.get("disabled"):
@@ -433,6 +631,7 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="No 0.0.0.0/0 ingress on admin ports",
             fail_detail=f"Firewall rule allows 0.0.0.0/0 on port {open_ports}"))
 
+    # GCP subnet flow logs
     for subnet in data.get("subnets", []):
         flag = subnet.get("enable_flow_logs")
         if flag is None:
@@ -445,6 +644,7 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="Flow logs enabled on subnet",
             fail_detail="VPC flow logs not enabled on subnet"))
 
+    # AWS network ACLs
     for nacl in data.get("network_acls", []):
         nacl_id = nacl.get("NetworkAclId", "unknown")
         bad = None
@@ -463,42 +663,74 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="No 0.0.0.0/0 admin-port allow entries",
             fail_detail=f"NACL allows 0.0.0.0/0 inbound on port {bad}"))
 
+    # Azure NSGs
     for nsg in data.get("network_security_groups", []):
         name = nsg.get("name", "unknown")
         resource = f"nsg: {name}"
         internet_rules = [
-            r for r in nsg.get("security_rules", [])
-            if r.get("direction") == "Inbound" and r.get("access") == "Allow"
-            and str(r.get("source_address_prefix", "")).lower() in AZURE_INTERNET_SOURCES]
+            r for r in _nsg_all_rules(nsg)
+            if str(r.get("direction") or "").lower() == "inbound"
+            and str(r.get("access") or "").lower() == "allow"
+            and any(src in AZURE_INTERNET_SOURCES for src in _nsg_sources(r))]
 
         bad_port = None
         for rule in internet_rules:
-            dport = str(rule.get("destination_port_range", ""))
-            if dport in ("*", "22", "3389"):
-                bad_port = dport
+            for dport in _nsg_dports(rule):
+                if str(dport) in ("*", "22", "3389") or _nsg_covers_port(dport, 22) or _nsg_covers_port(dport, 3389):
+                    bad_port = dport
+                    break
         results.append(_pf(
             bad_port is None, sev="HIGH", cloud=cloud, category="network", resource=resource,
             check="No unrestricted ingress on admin ports", control="SC-7",
             pass_detail="No Internet-sourced admin-port rules",
             fail_detail=f"NSG allows Internet inbound on port {bad_port}"))
 
-        db_hit = next((p for r in internet_rules for p in DATABASE_PORTS
-                       if _nsg_covers_port(r.get("destination_port_range"), p)), None)
+        db_hit = next((p for r in internet_rules for dport in _nsg_dports(r)
+                       for p in DATABASE_PORTS if _nsg_covers_port(dport, p)), None)
         results.append(_pf(
             db_hit is None, sev="HIGH", cloud=cloud, category="network", resource=resource,
             check="No unrestricted ingress on database ports", control="SC-7",
             pass_detail="No Internet-sourced database-port rules",
             fail_detail=f"NSG allows Internet inbound on database port {db_hit}"))
 
-        any_any = any(str(r.get("destination_port_range")) == "*"
-                      and str(r.get("protocol", "")).lower() in ("*", "any")
-                      for r in internet_rules)
+        any_any = any(
+            str(r.get("protocol") or "").lower() in ("*", "any")
+            and any(str(d) == "*" for d in _nsg_dports(r))
+            for r in internet_rules)
         results.append(_pf(
             not any_any, sev="HIGH", cloud=cloud, category="network", resource=resource,
             check="No allow-any NSG rule from Internet", control="SC-7",
             pass_detail="No allow-all (any port/any protocol) Internet rule",
             fail_detail="NSG has an Allow rule for any port/any protocol from the Internet"))
 
+    # Azure NSG flow logs
+    nsg_logs = data.get("nsg_flow_logs")
+    if nsg_logs is not None:
+        enabled_targets = {
+            str(fl.get("target_resource_id") or "").lower()
+            for fl in nsg_logs if fl.get("enabled")
+        }
+        for nsg in data.get("network_security_groups") or []:
+            nid = str(nsg.get("id") or "").lower()
+            covered = bool(nid) and any(nid in t or t in nid for t in enabled_targets)
+            results.append(_pf(
+                covered, sev="MEDIUM", cloud=cloud, category="network",
+                resource=f"nsg: {nsg.get('name', 'unknown')}",
+                check="NSG flow logs enabled", control="AU-12",
+                pass_detail="Network Watcher flow logs enabled for this NSG",
+                fail_detail="No enabled Network Watcher flow log targets this NSG"))
+        for fl in nsg_logs:
+            days = fl.get("retention_days")
+            if days is None or not fl.get("enabled"):
+                continue
+            results.append(_pf(
+                days >= 365 or days == 0, sev="LOW", cloud=cloud, category="network",
+                resource=f"flow log: {fl.get('name', 'unknown')}",
+                check="NSG flow log retention >= 1 year", control="AU-11",
+                pass_detail=f"Retention is {days} days",
+                fail_detail=f"Flow log retention is {days} days (AU-11 expects 365)"))
+
+    # AWS API Gateway
     for api in data.get("api_gateways_rest", []):
         policy = api.get("policy")
         if isinstance(policy, str):
@@ -510,6 +742,7 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="No public (Principal:*) resource policy",
             fail_detail="API Gateway resource policy allows public (Principal:*) access"))
 
+    # AWS Instance Connect endpoints
     for ice in data.get("instance_connect_endpoints", []):
         eid = ice.get("InstanceConnectEndpointId", "unknown")
         results.append(_pf(
@@ -519,6 +752,7 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="FipsDnsName present — connections use FIPS endpoint",
             fail_detail="No FipsDnsName — endpoint does not use FIPS-validated transport"))
 
+    # AWS NAT gateways
     for nat in data.get("nat_gateways", []):
         state = nat.get("State")
         results.append(_pf(
@@ -528,7 +762,10 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="NAT gateway state is available",
             fail_detail=f"NAT gateway state is '{state}' (not available)"))
 
+    # AWS route tables
     for rt in data.get("route_tables", []):
+        if "Routes" not in rt:
+            continue
         blackholed = [r for r in rt.get("Routes", []) if r.get("State") == "blackhole"]
         results.append(_pf(
             not blackholed, sev="LOW", cloud=cloud, category="network",
@@ -537,6 +774,7 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="All routes are active",
             fail_detail=f"{len(blackholed)} route(s) in blackhole state — target unavailable"))
 
+    # AWS VPC endpoints
     for ep in data.get("vpc_endpoints", []):
         if ep.get("VpcEndpointType") != "Interface":
             continue
@@ -556,6 +794,7 @@ def check_network(data: dict, cloud: str) -> list:
                 fail_detail="No FIPS/US-GOV DNS name — endpoint may not use FIPS-validated transport"))
 
     # Azure network
+    # Azure DDoS protection
     ddos = data.get("ddos_protection_plans")
     if ddos is not None:
         results.append(_pf(
@@ -565,6 +804,7 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail=f"{len(ddos)} DDoS protection plan(s) present",
             fail_detail="No Azure DDoS Protection plan — internet-facing resources lack DDoS mitigation"))
 
+    # Azure Application Gateway
     for agw in data.get("application_gateways", []):
         name = agw.get("name", "unknown")
         props = agw.get("properties", agw)
@@ -579,6 +819,7 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="WAF is enabled (config or firewall policy attached)",
             fail_detail="Application Gateway has no WAF — internet-facing app traffic is uninspected"))
 
+    # Azure route tables
     for rt in data.get("route_tables", []):
         name = rt.get("name", "unknown")
         props = rt.get("properties", rt)
@@ -596,6 +837,7 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="No 0.0.0.0/0 route with Internet next hop",
             fail_detail="Route table sends 0.0.0.0/0 directly to the Internet — bypasses egress controls"))
 
+    # Azure public IP addresses
     pips = data.get("public_ip_addresses")
     if pips is not None:
         orphaned = [p for p in pips if p.get("ip_address") and not p.get("associated")]
@@ -606,16 +848,35 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="No unassociated allocated public IPs",
             fail_detail=f"{len(orphaned)} allocated public IP(s) not associated — unmanaged attack surface"))
 
+    # Azure private endpoints
     pe = data.get("private_endpoints")
     if pe is not None:
-        results.append(_pf(
-            len(pe) > 0, sev="LOW", cloud=cloud, category="network",
-            resource="subscription: private endpoints",
-            check="Private endpoints in use", control="SC-7",
-            pass_detail=f"{len(pe)} private endpoint(s) provide private connectivity to PaaS services",
-            fail_detail="No private endpoints — PaaS services likely reached over public endpoints"))
+        targeted = any(p.get("targets") for p in pe)
+        if not targeted:
+            results.append(_pf(
+                len(pe) > 0, sev="LOW", cloud=cloud, category="network",
+                resource="subscription: private endpoints",
+                check="Private endpoints in use", control="SC-7",
+                pass_detail=f"{len(pe)} private endpoint(s) provide private connectivity to PaaS services",
+                fail_detail="No private endpoints — PaaS services likely reached over public endpoints"))
 
-    # GCP network
+    # Azure subnets (NSG attached)
+    for vnet in data.get("virtual_networks", []):
+        for subnet in vnet.get("subnets") or []:
+            if isinstance(subnet, str):
+                continue
+            if "network_security_group" not in subnet:
+                continue
+            sname = subnet.get("name", "unknown")
+            vname = subnet.get("vnet") or vnet.get("name", "unknown")
+            results.append(_pf(
+                bool(subnet.get("network_security_group")), sev="MEDIUM", cloud=cloud,
+                category="network", resource=f"subnet: {vname}/{sname}",
+                check="Subnet has an NSG attached", control="SC-7",
+                pass_detail="NSG associated with subnet",
+                fail_detail="Subnet has no NSG — traffic is not filtered at the subnet"))
+
+    # GCP VPC networks
     for net in data.get("vpc_networks", []):
         vname = net.get("name", "unknown")
         results.append(_pf(
@@ -631,6 +892,7 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail="Not the default network",
             fail_detail="Default VPC network in use — it ships with permissive firewall rules"))
 
+    # GCP backend services
     for bs in data.get("backend_services", []):
         proto = (bs.get("protocol") or "").upper()
         if not proto:
@@ -642,6 +904,7 @@ def check_network(data: dict, cloud: str) -> list:
             pass_detail=f"Protocol is {proto}",
             fail_detail=f"Backend service protocol is {proto} — traffic to backends is unencrypted"))
 
+    # GCP private Google access
     for subnet in data.get("subnets", []):
         if "private_ip_google_access" not in subnet:
             continue
@@ -658,6 +921,7 @@ def check_network(data: dict, cloud: str) -> list:
 def check_storage(data: dict, cloud: str) -> list:
     results = []
 
+    # S3 buckets
     for bucket in data.get("s3_buckets", []):
         name = bucket.get("Name", "unknown")
         resource = f"s3: {name}"
@@ -714,6 +978,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="No public bucket policy or ACL grant",
             fail_detail="Bucket is public via " + ("bucket policy" if public_by_policy else "ACL grant")))
 
+    # EBS volumes
     for vol in data.get("ebs_volumes", []):
         results.append(_pf(
             bool(vol.get("Encrypted")), sev="HIGH", cloud=cloud, category="storage",
@@ -722,6 +987,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="Volume encrypted",
             fail_detail="EBS volume not encrypted"))
 
+    # RDS instances
     for db in data.get("rds_instances", []):
         name = db.get("DBInstanceIdentifier", "unknown")
         resource = f"rds: {name}"
@@ -741,6 +1007,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="Auto minor version upgrade enabled",
             fail_detail="Automatic minor version patching not enabled"))
 
+    # Azure storage accounts
     for acct in data.get("storage_accounts", []):
         name = acct.get("name", "unknown")
         results.append(_pf(
@@ -771,6 +1038,7 @@ def check_storage(data: dict, cloud: str) -> list:
                 pass_detail="Default network action is Deny",
                 fail_detail="Default network action is Allow — restrict to selected networks"))
 
+    # Azure managed disks
     for disk in data.get("managed_disks", []):
         results.append(_pf(
             bool(disk.get("encryption_type")), sev="HIGH", cloud=cloud, category="storage",
@@ -779,6 +1047,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="Disk encryption configured",
             fail_detail="Managed disk encryption not configured"))
 
+    # GCS buckets
     for bucket in data.get("gcs_buckets", []):
         gname = bucket.get("name", "unknown")
         results.append(_pf(
@@ -794,6 +1063,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="Versioning enabled",
             fail_detail="Object versioning not enabled"))
 
+    # EBS snapshots
     for snap in data.get("ebs_snapshots", []):
         results.append(_pf(
             bool(snap.get("Encrypted")), sev="HIGH", cloud=cloud, category="storage",
@@ -802,6 +1072,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="Snapshot encrypted",
             fail_detail="EBS snapshot not encrypted"))
 
+    # RDS snapshots
     for snap in data.get("rds_snapshots", []):
         results.append(_pf(
             bool(snap.get("Encrypted")), sev="HIGH", cloud=cloud, category="storage",
@@ -810,6 +1081,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="Snapshot encrypted",
             fail_detail="RDS snapshot not encrypted"))
 
+    # RDS / Aurora clusters
     for cluster in data.get("rds_clusters", []):
         results.append(_pf(
             bool(cluster.get("StorageEncrypted")), sev="HIGH", cloud=cloud, category="storage",
@@ -818,6 +1090,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="Cluster storage encrypted",
             fail_detail="RDS/Aurora cluster storage not encrypted"))
 
+    # EFS
     for fs in data.get("efs_file_systems", []):
         fsid = fs.get("FileSystemId", "unknown")
         results.append(_pf(
@@ -832,6 +1105,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="No public file system policy",
             fail_detail="EFS file system policy allows public (Principal:*) access"))
 
+    # DynamoDB
     for table in data.get("dynamodb_tables", []):
         sse = (table.get("SSEDescription") or {}).get("Status")
         results.append(_pf(
@@ -841,6 +1115,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="KMS/CMK encryption enabled",
             fail_detail="Using AWS-owned key only — no KMS/CMK encryption"))
 
+    # Redshift
     for cluster in data.get("redshift_clusters", []):
         results.append(_pf(
             bool(cluster.get("Encrypted")), sev="HIGH", cloud=cloud, category="storage",
@@ -849,6 +1124,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="Cluster encrypted",
             fail_detail="Redshift cluster not encrypted"))
 
+    # Redshift SSL
     for ssl in data.get("redshift_ssl", []):
         require_ssl = ssl.get("require_ssl")
         use_fips = ssl.get("use_fips_ssl")
@@ -865,6 +1141,7 @@ def check_storage(data: dict, cloud: str) -> list:
                 fail_detail=f"require_ssl={require_ssl}, use_fips_ssl={use_fips} "
                             "(both must be true)"))
 
+    # FSx
     for fs in data.get("fsx_file_systems", []):
         fsid = fs.get("FileSystemId", "unknown")
         results.append(_pf(
@@ -874,6 +1151,7 @@ def check_storage(data: dict, cloud: str) -> list:
             pass_detail="FSx file system encrypted with KMS key",
             fail_detail="FSx file system has no KmsKeyId — not encrypted at rest"))
 
+    # Cloud SQL
     for inst in data.get("cloud_sql_instances", []):
         name = inst.get("name", "unknown")
         ip_cfg = (inst.get("settings") or {}).get("ipConfiguration") or {}
@@ -926,7 +1204,22 @@ def check_storage(data: dict, cloud: str) -> list:
                 check="SQL Server Entra (AD) admin configured", control="IA-2",
                 pass_detail="A Microsoft Entra administrator is configured",
                 fail_detail="No Entra (Azure AD) admin — SQL relies on local authentication only"))
+        if srv.get("ad_only_auth") is not None:
+            results.append(_pf(
+                srv.get("ad_only_auth") is True, sev="MEDIUM", cloud=cloud, category="storage",
+                resource=f"sql server: {name}",
+                check="SQL Server Entra-only authentication", control="IA-2",
+                pass_detail="SQL authentication is Entra-only",
+                fail_detail="SQL local authentication is still enabled — disable SQL logins"))
+        if srv.get("firewall_allow_all") is not None:
+            results.append(_pf(
+                srv.get("firewall_allow_all") is False, sev="HIGH", cloud=cloud, category="storage",
+                resource=f"sql server: {name}",
+                check="SQL Server firewall does not allow 0.0.0.0/0", control="SC-7",
+                pass_detail="No 0.0.0.0-255.255.255.255 firewall rule",
+                fail_detail="SQL firewall allows all public IPs (0.0.0.0-255.255.255.255)"))
 
+    # Azure SQL databases
     for db in data.get("sql_databases", []):
         if "tde_enabled" not in db:
             continue
@@ -943,7 +1236,16 @@ def check_storage(data: dict, cloud: str) -> list:
                 check="SQL Database TDE (encryption at rest)", control="SC-28",
                 pass_detail="Transparent Data Encryption is enabled",
                 fail_detail="Transparent Data Encryption is disabled — database not encrypted at rest"))
+        if db.get("pitr_days") is not None:
+            days = db.get("pitr_days") or 0
+            results.append(_pf(
+                days >= 7, sev="MEDIUM", cloud=cloud, category="storage",
+                resource=f"sql database: {dbname}",
+                check="SQL Database point-in-time restore >= 7 days", control="CP-10",
+                pass_detail=f"Short-term retention is {days} days",
+                fail_detail=f"PITR retention is {days} days (minimum 7)"))
 
+    # Azure storage accounts (CMK / diagnostics)
     for acct in data.get("storage_accounts", []):
         name = acct.get("name", "unknown")
         enc = acct.get("encryption") or {}
@@ -969,7 +1271,23 @@ def check_storage(data: dict, cloud: str) -> list:
                 check="Storage account shared-key access disabled", control="AC-3",
                 pass_detail="Shared-key (account key) access disabled — Entra auth only",
                 fail_detail="Shared-key access allowed — prefer Microsoft Entra authorization"))
+        if acct.get("versioning_enabled") is not None:
+            results.append(_pf(
+                acct.get("versioning_enabled") is True, sev="LOW", cloud=cloud, category="storage",
+                resource=f"storage account: {name}",
+                check="Storage account blob versioning enabled", control="CP-9",
+                pass_detail="Blob versioning enabled",
+                fail_detail="Blob versioning not enabled — overwritten objects are unrecoverable"))
+        if acct.get("diagnostic_logging") is not None:
+            results.append(_pf(
+                acct.get("diagnostic_logging") is True, sev="MEDIUM", cloud=cloud, category="storage",
+                resource=f"storage account: {name}",
+                check="Storage account diagnostic logging enabled", control="AU-9",
+                pass_detail="Diagnostic settings deliver storage logs to a destination",
+                fail_detail="No storage diagnostic logging — read/write/delete is not retained"))
 
+    # Azure managed disks (CMK)
+    # Azure managed disks (CMK)
     for disk in data.get("managed_disks", []):
         enc = disk.get("encryption_type")
         if enc is not None:
@@ -979,6 +1297,26 @@ def check_storage(data: dict, cloud: str) -> list:
                 check="Managed disk customer-managed key encryption", control="SC-12",
                 pass_detail="Disk encrypted with a customer-managed key",
                 fail_detail="Disk encrypted with a platform-managed key — CMK not configured"))
+
+    # Azure PostgreSQL Flexible Server
+    for srv in data.get("postgres_flexible_servers", []):
+        pna = str(srv.get("public_network_access") or "").lower()
+        results.append(_pf(
+            pna in ("disabled", "false"), sev="HIGH", cloud=cloud, category="storage",
+            resource=f"postgres flexible: {srv.get('name', 'unknown')}",
+            check="Flexible server public network access disabled", control="SC-7",
+            pass_detail="Public network access disabled",
+            fail_detail="Flexible server allows public network access"))
+
+    # Azure MySQL Flexible Server
+    for srv in data.get("mysql_flexible_servers", []):
+        pna = str(srv.get("public_network_access") or "").lower()
+        results.append(_pf(
+            pna in ("disabled", "false"), sev="HIGH", cloud=cloud, category="storage",
+            resource=f"mysql flexible: {srv.get('name', 'unknown')}",
+            check="Flexible server public network access disabled", control="SC-7",
+            pass_detail="Public network access disabled",
+            fail_detail="Flexible server allows public network access"))
 
     # GCP GCS
     for bucket in data.get("gcs_buckets", []):
@@ -1009,6 +1347,7 @@ def check_storage(data: dict, cloud: str) -> list:
 def check_compute(data: dict, cloud: str) -> list:
     results = []
 
+    # EC2 instances
     for instance in data.get("ec2_instances", []):
         iid = instance.get("InstanceId", "unknown")
         name = next((t["Value"] for t in instance.get("Tags", []) if t["Key"] == "Name"), iid)
@@ -1027,6 +1366,7 @@ def check_compute(data: dict, cloud: str) -> list:
                 pass_detail="IMDSv2 enforced (HttpTokens=required)",
                 fail_detail="IMDSv1 allowed — require IMDSv2 (HttpTokens=required)"))
 
+    # AMIs
     for ami in data.get("amis", []):
         results.append(_pf(
             not ami.get("Public"), sev="HIGH", cloud=cloud, category="compute",
@@ -1035,6 +1375,7 @@ def check_compute(data: dict, cloud: str) -> list:
             pass_detail="AMI is private",
             fail_detail="AMI is publicly shared"))
 
+    # GCE instances (default SA)
     for instance in data.get("gce_instances", []):
         name = instance.get("name", "unknown")
         uses_default = any(
@@ -1048,6 +1389,7 @@ def check_compute(data: dict, cloud: str) -> list:
             pass_detail="Dedicated service account in use",
             fail_detail="Default compute service account in use — use a dedicated SA"))
 
+    # EKS
     for cluster in data.get("eks_clusters", []):
         name = cluster.get("name", "unknown")
         resource = f"eks: {name}"
@@ -1080,6 +1422,7 @@ def check_compute(data: dict, cloud: str) -> list:
             pass_detail="Secrets encrypted with KMS",
             fail_detail="Kubernetes secrets not envelope-encrypted with KMS"))
 
+    # GKE
     for cluster in data.get("gke_clusters", []):
         name = cluster.get("name", "unknown")
         resource = f"gke: {name}"
@@ -1109,6 +1452,7 @@ def check_compute(data: dict, cloud: str) -> list:
             pass_detail="Legacy ABAC disabled",
             fail_detail="Legacy ABAC is enabled — use RBAC instead"))
 
+    # AKS
     for cluster in data.get("aks_clusters", []):
         name = cluster.get("name", "unknown")
         resource = f"aks: {name}"
@@ -1132,7 +1476,36 @@ def check_compute(data: dict, cloud: str) -> list:
             check="Network policy enabled", control="SC-7",
             pass_detail=f"Network policy: {net_profile.get('network_policy')}",
             fail_detail="No network policy plugin configured"))
+        if cluster.get("azure_monitor") is not None or cluster.get("oms_agent") is not None:
+            results.append(_pf(
+                bool(cluster.get("azure_monitor") or cluster.get("oms_agent")),
+                sev="MEDIUM", cloud=cloud, category="compute", resource=resource,
+                check="Control plane audit logging", control="AU-2",
+                pass_detail="Azure Monitor / OMS agent enabled on the cluster",
+                fail_detail="AKS control plane / container logs are not sent to Azure Monitor"))
+        if cluster.get("workload_identity") is not None or cluster.get("oidc_issuer") is not None:
+            results.append(_pf(
+                bool(cluster.get("workload_identity") or cluster.get("oidc_issuer")),
+                sev="MEDIUM", cloud=cloud, category="compute", resource=resource,
+                check="Workload Identity enabled", control="AC-6",
+                pass_detail="Workload Identity / OIDC issuer enabled",
+                fail_detail="Workload Identity is not enabled — pods may use node credentials"))
+        if cluster.get("etcd_kms") is not None:
+            results.append(_pf(
+                bool(cluster.get("etcd_kms")), sev="MEDIUM", cloud=cloud,
+                category="compute", resource=resource,
+                check="Secrets envelope encryption (KMS)", control="SC-28",
+                pass_detail="etcd secrets encrypted with Key Vault KMS",
+                fail_detail="Kubernetes secrets not envelope-encrypted with Key Vault"))
+        if cluster.get("azure_policy") is not None:
+            results.append(_pf(
+                bool(cluster.get("azure_policy")), sev="LOW", cloud=cloud,
+                category="compute", resource=resource,
+                check="AKS Azure Policy addon enabled", control="CM-6",
+                pass_detail="Azure Policy addon enabled on the cluster",
+                fail_detail="Azure Policy addon not enabled — cluster config is not gated"))
 
+    # Lambda
     for fn in data.get("lambda_functions", []):
         fname = fn.get("FunctionName", "unknown")
         resource = f"lambda: {fname}"
@@ -1162,6 +1535,7 @@ def check_compute(data: dict, cloud: str) -> list:
                 pass_detail=f"Function URL auth is {url.get('AuthType')}",
                 fail_detail="Function URL is public (AuthType=NONE)"))
 
+    # GCE disks
     for disk in data.get("compute_disks", []):
         results.append(_pf(
             bool(disk.get("kms_key")), sev="LOW", cloud=cloud, category="compute",
@@ -1170,6 +1544,7 @@ def check_compute(data: dict, cloud: str) -> list:
             pass_detail="CMEK configured",
             fail_detail="Google-managed key only — no CMEK"))
 
+    # GCE instances
     for instance in data.get("gce_instances", []):
         gname = instance.get("name", "unknown")
         sc = instance.get("shielded_instance_config") or {}
@@ -1196,6 +1571,7 @@ def check_compute(data: dict, cloud: str) -> list:
             pass_detail="Project-wide SSH keys blocked",
             fail_detail="Project-wide SSH keys not blocked"))
 
+    # Azure VMs
     for vm in data.get("virtual_machines", []):
         results.append(_pf(
             bool(vm.get("identity")), sev="LOW", cloud=cloud, category="compute",
@@ -1204,6 +1580,28 @@ def check_compute(data: dict, cloud: str) -> list:
             pass_detail="Managed identity assigned",
             fail_detail="No managed identity — credentials risk"))
 
+        if vm.get("security_type") is not None or vm.get("secure_boot") or vm.get("vtpm"):
+            trusted = (
+                str(vm.get("security_type") or "").lower() == "trustedlaunch"
+                and vm.get("secure_boot") and vm.get("vtpm")
+            )
+            results.append(_pf(
+                trusted, sev="MEDIUM", cloud=cloud, category="compute",
+                resource=f"vm: {vm.get('name', 'unknown')}",
+                check="Trusted Launch enabled", control="SI-7",
+                pass_detail="Trusted Launch with secure boot and vTPM",
+                fail_detail="Trusted Launch / secure boot / vTPM not fully enabled"))
+        if vm.get("patch_mode") is not None:
+            mode = str(vm.get("patch_mode") or "")
+            results.append(_pf(
+                mode in ("AutomaticByPlatform", "AutomaticByOS"),
+                sev="MEDIUM", cloud=cloud, category="compute",
+                resource=f"vm: {vm.get('name', 'unknown')}",
+                check="VM automatic patching enabled", control="SI-2",
+                pass_detail=f"Patch mode is {mode}",
+                fail_detail=f"Patch mode is {mode or 'unset'} — enable AutomaticByPlatform"))
+
+    # Load balancers
     for lb in data.get("load_balancers", []):
         name = lb.get("LoadBalancerName", "unknown")
         resource = f"elb: {name}"
@@ -1228,7 +1626,7 @@ def check_compute(data: dict, cloud: str) -> list:
                 fail_detail=f"HTTPS listener uses weak security policy {weak} "
                             "(allows TLS 1.0/1.1)"))
 
-    # Azure compute
+    # Azure VMs (availability zones)
     for vm in data.get("virtual_machines", []):
         results.append(_pf(
             bool(vm.get("zones")), sev="LOW", cloud=cloud, category="compute",
@@ -1237,6 +1635,7 @@ def check_compute(data: dict, cloud: str) -> list:
             pass_detail=f"VM pinned to zone(s) {vm.get('zones')}",
             fail_detail="VM not zone-pinned — no availability-zone resilience"))
 
+    # AKS API authorized ranges
     for cluster in data.get("aks_clusters", []):
         name = cluster.get("name", "unknown")
         api_profile = cluster.get("api_server_access_profile") or {}
@@ -1247,6 +1646,7 @@ def check_compute(data: dict, cloud: str) -> list:
                 check="AKS API server authorized IP ranges", control="SC-7",
                 pass_detail="API server restricted to authorized IP ranges",
                 fail_detail="No authorized IP ranges on the AKS API server"))
+    # Azure VM scale sets
     for vmss in data.get("vm_scale_sets", []):
         if "zones" not in vmss:
             continue
@@ -1415,6 +1815,7 @@ def check_logging(data: dict, cloud: str) -> list:
                     pass_detail=f"Metric filter present (CIS {cis})",
                     fail_detail=f"No matching metric filter/alarm configured (CIS {cis})"))
 
+    # GCP logging
     for sink in data.get("log_sinks", []):
         results.append(_pf(
             not sink.get("disabled"), sev="HIGH", cloud=cloud, category="logging",
@@ -1423,6 +1824,7 @@ def check_logging(data: dict, cloud: str) -> list:
             pass_detail="Log sink enabled",
             fail_detail="Log sink is disabled"))
 
+    # GCP log buckets
     for bucket in data.get("log_buckets", []):
         retention = bucket.get("retention_days", 365)
         results.append(_pf(
@@ -1432,14 +1834,48 @@ def check_logging(data: dict, cloud: str) -> list:
             pass_detail=f"Retention is {retention} days",
             fail_detail=f"Log retention is {retention} days — minimum 365 recommended"))
 
-    if cloud == "AZURE":
+    if _is_azure(cloud):
+        # Azure Monitor diagnostics
         results.append(_pf(
-            bool(data.get("diagnostic_settings")) or bool(data.get("log_profiles")),
+            bool(data.get("diagnostic_settings")),
             sev="MEDIUM", cloud=cloud, category="logging",
             resource="azure monitor", check="Subscription diagnostic logging", control="AU-2",
-            pass_detail="Diagnostic settings / log profile configured",
+            pass_detail="Subscription diagnostic settings configured",
             fail_detail="No subscription diagnostic settings configured"))
 
+    # Azure Log Analytics
+    for ws in data.get("log_analytics_workspaces", []):
+        days = ws.get("retention_days")
+        if days is None:
+            continue
+        results.append(_pf(
+            days >= 365 or days == 0, sev="MEDIUM", cloud=cloud, category="logging",
+            resource=f"log analytics: {ws.get('name', 'unknown')}",
+            check="Log Analytics retention >= 1 year", control="AU-11",
+            pass_detail=f"Retention is {days} days",
+            fail_detail=f"Log Analytics retention is {days} days — FedRAMP requires 1 year minimum"))
+
+    # Azure Policy
+    if "policy_assignments" in data:
+        assignments = data.get("policy_assignments") or []
+        results.append(_pf(
+            len(assignments) > 0, sev="HIGH", cloud=cloud, category="logging",
+            resource="subscription: Azure Policy",
+            check="Azure Policy assignments configured", control="CM-2",
+            pass_detail=f"{len(assignments)} policy assignment(s)",
+            fail_detail="No Azure Policy assignments — configuration baseline is not enforced"))
+
+    if "policy_compliance" in data:
+        n = (data.get("policy_compliance") or {}).get("non_compliant")
+        if n is not None:
+            results.append(_pf(
+                n == 0, sev="MEDIUM", cloud=cloud, category="logging",
+                resource="subscription: Azure Policy compliance",
+                check="Azure Policy resources compliant", control="CM-6",
+                pass_detail="No non-compliant resources",
+                fail_detail=f"{n} resource(s) non-compliant with assigned Azure Policy"))
+
+    # Azure diagnostic settings
     for ds in data.get("diagnostic_settings", []):
         dname = ds.get("name", "unknown")
         has_dest = bool(ds.get("workspace_id") or ds.get("storage_account_id")
@@ -1453,42 +1889,22 @@ def check_logging(data: dict, cloud: str) -> list:
 
         cats = ds.get("logs") or []
         if cats:
-            enabled_cats = {str(c.get("category", "")).lower() for c in cats if c.get("enabled")}
+            enabled_cats = set()
+            for c in cats:
+                if not c.get("enabled"):
+                    continue
+                enabled_cats.add(str(c.get("category") or "").lower())
+                enabled_cats.add(str(c.get("category_group") or "").lower())
             required = {"administrative", "security"}
+            covered = required.issubset(enabled_cats) or "alllogs" in enabled_cats or "audit" in enabled_cats
             results.append(_pf(
-                required.issubset(enabled_cats), sev="MEDIUM", cloud=cloud, category="logging",
+                covered, sev="MEDIUM", cloud=cloud, category="logging",
                 resource=f"diagnostic setting: {dname}",
                 check="Administrative and Security logs enabled", control="AU-2",
                 pass_detail="Administrative and Security log categories enabled",
                 fail_detail="Administrative/Security log categories not both enabled — audit gaps"))
 
-    for profile in data.get("log_profiles", []):
-        pname = profile.get("name", "unknown")
-        days = (profile.get("retention_policy") or {}).get("days")
-        if days is not None:
-            results.append(_pf(
-                days == 0 or days >= 365, sev="MEDIUM", cloud=cloud, category="logging",
-                resource=f"log profile: {pname}",
-                check="Activity log retention >= 1 year", control="AU-11",
-                pass_detail=f"Retention is {days} days" + (" (unlimited)" if days == 0 else ""),
-                fail_detail=f"Activity log retention is {days} days (must be >= 365 or unlimited)"))
-        cats = [c.lower() for c in (profile.get("categories") or [])]
-        results.append(_pf(
-            all(c in cats for c in ("write", "delete", "action")), sev="MEDIUM",
-            cloud=cloud, category="logging", resource=f"log profile: {pname}",
-            check="Activity log captures write/delete/action", control="AU-2",
-            pass_detail="Captures Write, Delete, and Action categories",
-            fail_detail=f"Activity log categories incomplete: {profile.get('categories')}"))
-
-    # GCP logging
-    for sink in data.get("log_sinks", []):
-        results.append(_pf(
-            not sink.get("disabled"), sev="MEDIUM", cloud=cloud, category="logging",
-            resource=f"log sink: {sink.get('name', 'unknown')}",
-            check="Log sink not disabled", control="AU-2",
-            pass_detail="Log sink is enabled",
-            fail_detail="Log sink is disabled — log export is not occurring"))
-
+    # GCP log-based metrics
     if "log_metrics" in data:
         results.append(_pf(
             len(data.get("log_metrics") or []) > 0, sev="LOW", cloud=cloud, category="logging",
@@ -1503,7 +1919,8 @@ def check_logging(data: dict, cloud: str) -> list:
 def check_encryption(data: dict, cloud: str) -> list:
     results = []
 
-    if cloud in ("AWS", "AZURE"):
+    if cloud in ("AWS", "Azure", "AZURE"):
+        # KMS keys
         for key in data.get("kms_keys", []):
             key_id = key.get("KeyId", "unknown")
             meta = key.get("metadata", {}) or {}
@@ -1542,6 +1959,7 @@ def check_encryption(data: dict, cloud: str) -> list:
                     pass_detail="Key policy scoped to specific principals",
                     fail_detail="KMS key policy grants access to all principals (*)"))
 
+    # Key Vaults (soft delete / purge)
     for vault in data.get("key_vaults", []):
         name = vault.get("name", "unknown")
         results.append(_pf(
@@ -1557,6 +1975,7 @@ def check_encryption(data: dict, cloud: str) -> list:
             pass_detail="Purge protection enabled",
             fail_detail="Purge protection not enabled on Key Vault"))
 
+    # GCP KMS
     if cloud == "GCP":
         for key in data.get("kms_keys", []):
             results.append(_pf(
@@ -1566,6 +1985,7 @@ def check_encryption(data: dict, cloud: str) -> list:
                 pass_detail="Rotation period configured",
                 fail_detail="No automatic rotation period configured"))
 
+    # ACM certificates
     for cert in data.get("acm_certificates", []):
         not_after = cert.get("NotAfter", "")
         if not not_after:
@@ -1578,6 +1998,7 @@ def check_encryption(data: dict, cloud: str) -> list:
             pass_detail=f"{days_left} days until expiry",
             fail_detail=f"Certificate expires in {days_left} days (<30 day threshold)"))
 
+    # Secrets Manager
     for secret in data.get("secrets", []):
         sname = secret.get("Name", "unknown")
         results.append(_pf(
@@ -1610,6 +2031,34 @@ def check_encryption(data: dict, cloud: str) -> list:
                 check="Key Vault RBAC authorization enabled", control="AC-3",
                 pass_detail="Vault uses Azure RBAC authorization",
                 fail_detail="Vault uses legacy access policies — prefer Azure RBAC authorization"))
+        if kv.get("diagnostic_logging") is not None:
+            results.append(_pf(
+                kv.get("diagnostic_logging") is True, sev="MEDIUM", cloud=cloud,
+                category="encryption", resource=f"key vault: {name}",
+                check="Key Vault diagnostic logging enabled", control="AU-9",
+                pass_detail="Audit events deliver to a log destination",
+                fail_detail="Key Vault has no diagnostic logging — key use is not audited"))
+        for key in kv.get("keys") or []:
+            if key.get("rotation_enabled") is None:
+                continue
+            results.append(_pf(
+                key.get("rotation_enabled") is True, sev="MEDIUM", cloud=cloud,
+                category="encryption",
+                resource=f"key vault key: {name}/{key.get('name', 'key')}",
+                check="Automatic key rotation enabled", control="SC-12",
+                pass_detail="Rotation policy configured",
+                fail_detail="No key rotation policy"))
+
+    if "managed_hsms" in data or any(
+            str((v.get("sku") or "")).lower() == "premium" for v in data.get("key_vaults") or []):
+        hsm = data.get("managed_hsms") or []
+        premium = [v for v in data.get("key_vaults") or [] if str(v.get("sku") or "").lower() == "premium"]
+        results.append(_pf(
+            len(hsm) > 0 or len(premium) > 0, sev="LOW", cloud=cloud, category="encryption",
+            resource="subscription: HSM-backed keys",
+            check="HSM-backed key protection available", control="SC-13",
+            pass_detail="Premium Key Vault or managed HSM present",
+            fail_detail="No Premium Key Vault or managed HSM — FIPS 140 HSM protection not evidenced"))
 
     # GCP KMS
     for key in data.get("kms_keys", []):
@@ -1742,7 +2191,8 @@ def check_monitoring(data: dict, cloud: str) -> list:
                     "No active high/critical SCC findings", "RA-5",
                     "No active HIGH/CRITICAL SCC findings"))
 
-    if cloud == "AZURE":
+    if _is_azure(cloud):
+        # Azure Monitor alerts / Defender plans
         results.append(_pf(
             bool(data.get("metric_alerts")) or bool(data.get("activity_log_alerts")),
             sev="MEDIUM", cloud=cloud, category="monitoring",
@@ -1750,8 +2200,9 @@ def check_monitoring(data: dict, cloud: str) -> list:
             pass_detail="Metric / activity-log alerts configured",
             fail_detail="No metric or activity-log alerts configured"))
         for p in data.get("defender_pricings", []):
+            tier = _az_prop(p, "pricingTier", "pricing_tier")
             results.append(_pf(
-                p.get("pricing_tier") == "Standard", sev="MEDIUM", cloud=cloud,
+                str(tier) == "Standard", sev="MEDIUM", cloud=cloud,
                 category="monitoring", resource=f"defender plan: {p.get('name', 'plan')}",
                 check="Defender plan on Standard tier", control="RA-5",
                 pass_detail="Standard tier enabled",
@@ -1797,6 +2248,33 @@ def check_monitoring(data: dict, cloud: str) -> list:
             check="Alert action group has a notification receiver", control="IR-6",
             pass_detail=f"{len(with_receiver)} action group(s) with a notification receiver",
             fail_detail="No action group with a notification receiver — alerts would not reach anyone"))
+
+    if "activity_log_alerts" in data:
+        blob = " ".join(
+            " ".join(a.get("operations") or [])
+            for a in (data.get("activity_log_alerts") or []) if a.get("enabled")
+        ).lower()
+        for label, needle in [
+            ("Policy assignment change alert", "policyassignments"),
+            ("NSG change alert", "networksecuritygroups"),
+            ("Role assignment change alert", "roleassignments"),
+        ]:
+            results.append(_pf(
+                needle in blob, sev="MEDIUM", cloud=cloud, category="monitoring",
+                resource="subscription: activity log alerts",
+                check=label, control="AU-6",
+                pass_detail=f"Activity log alert covers {needle}",
+                fail_detail=f"No activity log alert on {needle} writes"))
+
+    if "security_contacts" in data:
+        contacts = data.get("security_contacts") or []
+        with_email = [c for c in contacts if (c.get("emails") or 0) > 0]
+        results.append(_pf(
+            len(with_email) > 0, sev="MEDIUM", cloud=cloud, category="monitoring",
+            resource="subscription: security contacts",
+            check="Defender security contact configured", control="IR-5",
+            pass_detail="Security contact email is configured",
+            fail_detail="No Defender security contact — high-severity alerts may not be delivered"))
 
     # GCP monitoring
     if "alert_policies" in data:
@@ -1886,6 +2364,7 @@ def check_vulnerability(data: dict, cloud: str) -> list:
                                "No high/critical Defender vulnerabilities", "RA-5(2)",
                                "No high/critical Defender vulnerability sub-assessments"))
 
+    # ECR
     for repo in data.get("ecr_repositories", []):
         rname = repo.get("repositoryName", "unknown")
         scan_on_push = (repo.get("imageScanningConfiguration") or {}).get("scanOnPush")
@@ -1900,6 +2379,31 @@ def check_vulnerability(data: dict, cloud: str) -> list:
             resource=f"ecr: {rname}", check="Repository not publicly accessible", control="AC-3",
             pass_detail="No public repository policy",
             fail_detail="ECR repository policy allows public (Principal:*) access"))
+
+    # Azure Container Registry
+    for reg in data.get("container_registries", []):
+        rname = reg.get("name", "unknown")
+        results.append(_pf(
+            not reg.get("admin_user_enabled"), sev="HIGH", cloud=cloud, category="vulnerability",
+            resource=f"acr: {rname}",
+            check="Container registry admin user disabled", control="AC-6",
+            pass_detail="Admin user disabled — Entra auth only",
+            fail_detail="ACR admin user is enabled — shared admin credentials"))
+        pna = str(reg.get("public_network_access") or "").lower()
+        if pna:
+            results.append(_pf(
+                pna == "disabled", sev="MEDIUM", cloud=cloud, category="vulnerability",
+                resource=f"acr: {rname}",
+                check="Container registry public network access disabled", control="SC-7",
+                pass_detail="Public network access disabled",
+                fail_detail="ACR allows public network access"))
+        if reg.get("anonymous_pull_enabled") is not None:
+            results.append(_pf(
+                not reg.get("anonymous_pull_enabled"), sev="HIGH", cloud=cloud,
+                category="vulnerability", resource=f"acr: {rname}",
+                check="Container registry anonymous pull disabled", control="AC-3",
+                pass_detail="Anonymous pull disabled",
+                fail_detail="ACR allows anonymous pull"))
 
     for p in data.get("patch_compliance", []):
         missing = p.get("MissingCount") or 0
@@ -1964,6 +2468,7 @@ def check_backup(data: dict, cloud: str) -> list:
     results = []
 
     if cloud == "AWS":
+        # RDS automated backups
         for db in data.get("rds_backup_config", []):
             retention = db.get("BackupRetentionPeriod", 0)
             resource = f"rds: {db.get('DBInstanceIdentifier', 'unknown')}"
@@ -1985,21 +2490,8 @@ def check_backup(data: dict, cloud: str) -> list:
             pass_detail="AWS Backup plans/vaults configured",
             fail_detail="No AWS Backup plans configured"))
 
-    if cloud == "GCP":
-        for cfg in data.get("cloud_sql_backup_configs", []):
-            name = cfg.get("name", "unknown")
-            results.append(_pf(
-                bool(cfg.get("backup_enabled")), sev="MEDIUM", cloud=cloud, category="backup",
-                resource=f"cloud sql: {name}", check="Automated backups enabled", control="CP-9",
-                pass_detail="Automated backups enabled",
-                fail_detail="Automated backups not enabled"))
-            results.append(_pf(
-                bool(cfg.get("point_in_time_recovery")), sev="LOW", cloud=cloud, category="backup",
-                resource=f"cloud sql: {name}", check="Point-in-time recovery enabled", control="CP-10",
-                pass_detail="PITR enabled",
-                fail_detail="Point-in-time recovery not enabled"))
-
-    if cloud == "AZURE":
+    # Azure Backup
+    if _is_azure(cloud):
         has = bool(data.get("recovery_services_vaults")) or bool(data.get("backup_policies"))
         results.append(_pf(
             has, sev="MEDIUM", cloud=cloud, category="backup",
@@ -2007,6 +2499,7 @@ def check_backup(data: dict, cloud: str) -> list:
             pass_detail="Recovery Services vault / policies present",
             fail_detail="No Recovery Services vault or backup policies"))
 
+    # Azure Recovery Services vaults
     for vault in data.get("recovery_services_vaults", []):
         if vault.get("soft_delete_enabled") is None:
             continue
@@ -2017,6 +2510,7 @@ def check_backup(data: dict, cloud: str) -> list:
             pass_detail="Soft delete enabled — deleted backups are recoverable",
             fail_detail="Soft delete disabled — deleted backups are unrecoverable (ransomware risk)"))
 
+    # Azure backup protected items
     if "backup_protected_items" in data:
         items = data.get("backup_protected_items") or []
         results.append(_pf(
@@ -2044,6 +2538,7 @@ def check_backup(data: dict, cloud: str) -> list:
                 pass_detail="Point-in-time recovery enabled",
                 fail_detail="Cloud SQL point-in-time recovery is not enabled"))
 
+    # GCP disk snapshot schedules
     if "disk_snapshots" in data or "snapshot_schedules" in data:
         schedules = data.get("snapshot_schedules") or []
         results.append(_pf(
@@ -2061,6 +2556,7 @@ def check_cross(data: dict, cloud: str) -> list:
     results = []
 
     has_waf = bool(data.get("waf_web_acls"))
+    # Internet-facing LB + WAF
     for lb in data.get("load_balancers", []):
         if lb.get("Scheme") != "internet-facing":
             continue
@@ -2073,6 +2569,7 @@ def check_cross(data: dict, cloud: str) -> list:
             pass_detail="WAF web ACL present in account",
             fail_detail="Internet-facing load balancer with no WAF web ACL"))
 
+    # Public instance + open security group
     open_sgs = {sg.get("GroupId") for sg in data.get("security_groups", [])
                 if _sg_open_admin_port(sg) is not None}
     for inst in data.get("ec2_instances", []):
@@ -2088,6 +2585,59 @@ def check_cross(data: dict, cloud: str) -> list:
             check="Public instance not behind an open security group", control="SC-7",
             pass_detail="Public instance has no admin-port-open security group",
             fail_detail="Instance has a public IP and a security group open to 0.0.0.0/0 on an admin port"))
+
+    # Azure private endpoint coverage
+    endpoints = data.get("private_endpoints") or []
+    if endpoints and any(e.get("targets") for e in endpoints):
+        for acct in data.get("storage_accounts", []):
+            default = str((acct.get("network_rule_set") or {}).get("default_action") or "").lower()
+            if default != "allow":
+                continue
+            results.append(_pf(
+                _pe_covers(acct.get("id") or acct.get("name"), endpoints),
+                sev="MEDIUM", cloud=cloud, category="storage",
+                resource=f"storage account: {acct.get('name', 'unknown')}",
+                check="Public storage account has a private endpoint", control="SC-7",
+                pass_detail="Private endpoint targets this storage account",
+                fail_detail="Network default-allow and no private endpoint"))
+        for srv in data.get("sql_servers", []):
+            if str(srv.get("public_network_access") or "").lower() == "disabled":
+                continue
+            results.append(_pf(
+                _pe_covers(srv.get("id") or srv.get("name"), endpoints),
+                sev="MEDIUM", cloud=cloud, category="storage",
+                resource=f"sql server: {srv.get('name', 'unknown')}",
+                check="Public SQL server has a private endpoint", control="SC-7",
+                pass_detail="Private endpoint targets this SQL server",
+                fail_detail="Public network access enabled and no private endpoint"))
+        for kv in data.get("key_vaults", []):
+            default = str((kv.get("network_acls") or {}).get("default_action") or "").lower()
+            if default != "allow":
+                continue
+            results.append(_pf(
+                _pe_covers(kv.get("id") or kv.get("name"), endpoints),
+                sev="MEDIUM", cloud=cloud, category="encryption",
+                resource=f"key vault: {kv.get('name', 'unknown')}",
+                check="Open Key Vault has a private endpoint", control="SC-7",
+                pass_detail="Private endpoint targets this Key Vault",
+                fail_detail="Network default-allow and no private endpoint"))
+
+    # Azure VM backup protection
+    protected = data.get("backup_protected_items")
+    if protected is not None:
+        needles = " ".join(
+            str(p.get("source_resource_id") or p.get("name") or "").lower()
+            for p in protected
+        )
+        for vm in data.get("virtual_machines") or []:
+            vid = str(vm.get("id") or vm.get("name") or "").lower()
+            covered = bool(vid) and (vm.get("name", "").lower() in needles or vid in needles)
+            results.append(_pf(
+                covered, sev="MEDIUM", cloud=cloud, category="backup",
+                resource=f"vm: {vm.get('name', 'unknown')}",
+                check="VM is a backup protected item", control="CP-9",
+                pass_detail="VM is registered in Recovery Services",
+                fail_detail="VM is not a backup protected item"))
 
     return results
 
@@ -2384,6 +2934,46 @@ def check_ai(data: dict, cloud: str) -> list:
             fail_detail="Custom model has no customer-managed KMS key (modelKmsKeyArn) — "
                         "not encrypted with a CMK"))
 
+    # Azure OpenAI
+    for acct in data.get("openai_accounts", []):
+        name = acct.get("name", "unknown")
+        results.append(_pf(
+            bool(acct.get("diagnostic_logging")), sev="HIGH", cloud=cloud, category="ai",
+            resource=f"azure openai: {name}",
+            check="Azure OpenAI diagnostic logging enabled", control="AU-2",
+            pass_detail="Diagnostic settings deliver model telemetry to a log destination",
+            fail_detail="Azure OpenAI has no diagnostic logging — prompts/completions are not audited"))
+        results.append(_pf(
+            bool(acct.get("rai_policies")), sev="MEDIUM", cloud=cloud, category="ai",
+            resource=f"azure openai: {name}",
+            check="Azure OpenAI content filter configured", control="SI-10",
+            pass_detail=f"{len(acct.get('rai_policies') or [])} RAI policy(ies)",
+            fail_detail="No RAI / content-filter policy on the OpenAI account"))
+        key_source = str(acct.get("encryption_key_source") or "")
+        if key_source:
+            results.append(_pf(
+                "keyvault" in key_source.lower() or key_source == "Microsoft.Keyvault",
+                sev="HIGH", cloud=cloud, category="ai",
+                resource=f"azure openai: {name}",
+                check="Azure OpenAI encrypted with CMK", control="SC-28",
+                pass_detail="Customer-managed key encryption configured",
+                fail_detail="Azure OpenAI uses platform-managed keys — CMK not configured"))
+        pna = str(acct.get("public_network_access") or "").lower()
+        if pna:
+            results.append(_pf(
+                pna == "disabled", sev="MEDIUM", cloud=cloud, category="ai",
+                resource=f"azure openai: {name}",
+                check="Azure OpenAI public network access disabled", control="SC-7",
+                pass_detail="Public network access disabled",
+                fail_detail="Azure OpenAI allows public network access"))
+        if acct.get("disable_local_auth") is not None:
+            results.append(_pf(
+                acct.get("disable_local_auth") is True, sev="MEDIUM", cloud=cloud, category="ai",
+                resource=f"azure openai: {name}",
+                check="Azure OpenAI local keys disabled", control="IA-5",
+                pass_detail="Local (API key) authentication disabled — Entra only",
+                fail_detail="Local API keys are enabled — prefer Entra authentication"))
+
     return results
 
 
@@ -2412,12 +3002,15 @@ def analyze(output_dir: Path) -> list:
     merged = {}
 
     for json_file in output_dir.rglob("*.json"):
-        if json_file.name in ("MANIFEST.json", "assessment.json"):
+        if json_file.name in ("MANIFEST.json", "assessment.json", "INDEX.json"):
+            continue
+        if json_file.parent.name == "controls":
             continue
 
         package = _load(json_file)
         category = package.get("metadata", {}).get("category")
-        cloud = json_file.parent.name.upper()
+        cloud = {"aws": "AWS", "azure": "Azure", "gcp": "GCP"}.get(
+            json_file.parent.name.lower(), json_file.parent.name.upper())
         cat_data = package.get("data", {})
 
         merged.setdefault(cloud, {}).update(cat_data)

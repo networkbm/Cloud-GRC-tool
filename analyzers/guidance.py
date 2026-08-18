@@ -43,7 +43,11 @@ GUIDANCE = {
             "A minimum password length below 14 characters weakens resistance to "
             "brute-force and guessing attacks. This is a finding."
         ),
-        "note": "Evaluate against the account password policy in effect for all IAM users.",
+        "note": (
+            "Evaluate against the account password policy in effect for all IAM users. "
+            "Entra ID cloud passwords are fixed at 8 characters and cannot be raised; "
+            "treat banned-password protection, MFA, and passwordless as compensating controls."
+        ),
     },
     "Password reuse prevention >= 24": {
         "controls": ["IA-05", "IA-05(01)"],
@@ -51,7 +55,10 @@ GUIDANCE = {
             "If fewer than 24 previous passwords are remembered, users can cycle back to "
             "a compromised password, defeating rotation. This is a finding."
         ),
-        "note": "The FedRAMP baseline prohibits reuse of the last 24 passwords.",
+        "note": (
+            "The FedRAMP baseline prohibits reuse of the last 24 passwords. "
+            "Entra ID only blocks reuse of the current password and that history depth is not configurable."
+        ),
     },
     "Password expiry <= 90 days": {
         "controls": ["IA-05", "IA-05(01)"],
@@ -59,7 +66,11 @@ GUIDANCE = {
             "A maximum password age greater than 90 days leaves credentials valid past "
             "the required rotation window. This is a finding."
         ),
-        "note": "Confirm the CSP's documented maximum password age.",
+        "note": (
+            "Confirm the CSP's documented maximum password age. On Entra ID this is "
+            "passwordValidityPeriodInDays on each managed domain; 2147483647 or unset "
+            "means never expire. Per-user DisablePasswordExpiration overrides the domain."
+        ),
     },
     "Password complexity enforced": {
         "controls": ["IA-05", "IA-05(01)"],
@@ -67,7 +78,26 @@ GUIDANCE = {
             "Without complexity requirements (upper, lower, number, symbol), passwords "
             "are more susceptible to guessing. This is a finding."
         ),
-        "note": "Evaluate the full set of complexity requirements against the CSP policy.",
+        "note": (
+            "Evaluate the full set of complexity requirements against the CSP policy. "
+            "Entra ID requires 3 of 4 character classes on cloud passwords and cannot be disabled."
+        ),
+    },
+    "Banned password protection enabled": {
+        "controls": ["IA-05", "IA-05(01)", "IA-05(04)"],
+        "rationale": (
+            "Without Microsoft Entra Password Protection, users can set passwords from "
+            "the global banned list (and any custom banned terms). This is a finding."
+        ),
+        "note": "Enable banned password check (global list at minimum; add organization-specific terms).",
+    },
+    "No users exempt from password expiry": {
+        "controls": ["IA-05", "IA-05(01)", "AC-02(03)"],
+        "rationale": (
+            "A user with DisablePasswordExpiration ignores the domain maximum password "
+            "age, leaving a credential valid indefinitely. This is a finding."
+        ),
+        "note": "Clear passwordPolicies DisablePasswordExpiration unless the account is a documented break-glass exception.",
     },
     "No wildcard admin (Action:* on Resource:*)": {
         "controls": ["AC-06", "AC-06(01)", "AC-06(10)", "AC-03"],
@@ -143,6 +173,23 @@ GUIDANCE = {
             "finding — external users should not hold privileged roles."
         ),
         "note": "Review guest/B2B accounts and remove or scope down any privileged assignments.",
+    },
+    "Global Administrator count within expected range": {
+        "controls": ["AC-06", "AC-06(01)", "AC-06(05)", "AC-02"],
+        "rationale": (
+            "Standing Global Administrator membership is unrestricted directory control. Fewer than "
+            "one leaves the tenant unrecoverable; more than five over-distributes break-glass "
+            "privilege. Either case is a finding."
+        ),
+        "note": "Prefer Privileged Identity Management eligible assignments over standing Global Admins.",
+    },
+    "Conditional Access requires MFA": {
+        "controls": ["IA-02(01)", "IA-02(02)", "AC-07"],
+        "rationale": (
+            "Without an enabled Conditional Access policy that grants MFA, Entra sign-ins can "
+            "succeed with a password alone. This is a finding for workforce access."
+        ),
+        "note": "Report-only policies do not enforce MFA and do not satisfy this check.",
     },
     "No high/critical Defender vulnerabilities": {
         "controls": ["RA-05", "RA-05(02)", "SI-02", "SI-02(02)"],
@@ -305,22 +352,6 @@ GUIDANCE = {
         ),
         "note": "Review bucket IAM for allUsers/allAuthenticatedUsers members.",
     },
-    "Activity log retention >= 1 year": {
-        "controls": ["AU-11", "AU-04", "AU-09"],
-        "rationale": (
-            "Azure activity-log retention below one year fails the audit-record retention "
-            "requirement. Shorter retention (and not unlimited) is a finding."
-        ),
-        "note": "A retention of 0 days means logs are retained indefinitely, which satisfies the control.",
-    },
-    "Activity log captures write/delete/action": {
-        "controls": ["AU-02", "AU-03", "AU-12a"],
-        "rationale": (
-            "The activity-log profile must capture Write, Delete, and Action categories to record "
-            "control-plane changes. Missing any category leaves audit gaps — a finding."
-        ),
-        "note": "Confirms the log profile records all administrative operation categories.",
-    },
     "Managed disk customer-managed key encryption": {
         "controls": ["SC-12", "SC-12(02)", "SC-13b", "SC-28(01)"],
         "rationale": (
@@ -381,14 +412,6 @@ GUIDANCE = {
         ),
         "note": "Positive evidence of private connectivity; pair with public-access-disabled checks.",
     },
-    "Log sink not disabled": {
-        "controls": ["AU-02", "AU-03", "AU-06"],
-        "rationale": (
-            "A disabled log sink stops exporting logs to its destination, breaking durable "
-            "aggregation and retention. A disabled sink is a finding."
-        ),
-        "note": "Sinks route logs to durable, access-controlled destinations.",
-    },
 
     # Network
     "No unrestricted ingress on admin ports": {
@@ -422,6 +445,14 @@ GUIDANCE = {
             "not being captured for audit and this is a finding."
         ),
         "note": "Flow logs provide the network audit trail relied on by AU and SI-4 controls.",
+    },
+    "NSG flow logs enabled": {
+        "controls": ["AU-03", "AU-06(03)", "AU-12b", "SC-07a", "SI-04(16)"],
+        "rationale": (
+            "If Network Watcher flow logs are not enabled on an NSG (or its parent VNet), "
+            "accepted and denied traffic is not retained for audit. This is a finding."
+        ),
+        "note": "The Azure equivalent of VPC flow logs. Retention should meet AU-11 (typically 365 days).",
     },
     "No unrestricted ingress on database ports": {
         "controls": ["AC-04", "SC-07a", "SC-07c", "SC-07(03)", "SC-07(05)"],
@@ -554,6 +585,14 @@ GUIDANCE = {
             "cannot be recovered. This is a finding where the data requires recoverability."
         ),
         "note": "Pair versioning with MFA-delete and lifecycle rules for stronger protection.",
+    },
+    "Storage account blob versioning enabled": {
+        "controls": ["CP-09", "CP-09d", "CP-10", "SI-07"],
+        "rationale": (
+            "Without blob versioning, overwritten or deleted blobs cannot be restored. This is a "
+            "finding where the storage account holds recoverable audit or operational data."
+        ),
+        "note": "Enable blob versioning and a delete-retention policy on the storage account.",
     },
     "Server access logging enabled": {
         "controls": ["AU-02", "AU-03", "AU-12a", "AU-09"],
@@ -1839,5 +1878,272 @@ GUIDANCE = {
             "This cross-resource check joins instance public exposure with security-group "
             "rules; remediate by restricting the group or removing the public IP."
         ),
+    },
+
+    # Azure
+    "App registration credential rotated within 90 days": {
+        "controls": ["IA-05", "IA-05(01)", "AC-02(03)"],
+        "rationale": (
+            "An Entra app registration password or certificate older than 90 days, or one "
+            "nearing expiry, is a long-lived secret that has not been rotated within the "
+            "required window. This is a finding."
+        ),
+        "note": "Prefer certificates with automated rotation, or workload identity, over client secrets.",
+    },
+    "PIM used for privileged Azure RBAC": {
+        "controls": ["AC-06", "AC-06(01)", "AC-02(07)"],
+        "rationale": (
+            "Standing Owner assignments to users, with no PIM eligibility schedules, leave "
+            "permanent privileged access that is not time-bound or approved. This is a finding."
+        ),
+        "note": "Convert standing Owner/Contributor user assignments to eligible PIM activations.",
+    },
+    "NSG flow log retention >= 1 year": {
+        "controls": ["AU-11", "AU-11(01)"],
+        "rationale": (
+            "Network Watcher flow logs retained for fewer than 365 days do not meet the "
+            "FedRAMP audit-record retention baseline. This is a finding."
+        ),
+        "note": "Set flow-log retention to 365 days (or 0 for unlimited) on the Network Watcher policy.",
+    },
+    "Subnet has an NSG attached": {
+        "controls": ["SC-07a", "SC-07c", "AC-04", "CM-07"],
+        "rationale": (
+            "A subnet without an NSG has no subnet-level traffic filter; only NIC rules "
+            "(if any) apply. Missing subnet NSGs are a finding."
+        ),
+        "note": "Associate an NSG with every subnet, including default-deny inbound.",
+    },
+    "SQL Server Entra-only authentication": {
+        "controls": ["IA-02", "IA-05", "AC-02"],
+        "rationale": (
+            "SQL authentication with local logins bypasses Entra MFA, Conditional Access, "
+            "and centralized identity. Entra-only authentication not enabled is a finding."
+        ),
+        "note": "Enable Azure AD-only authentication and retire SQL logins.",
+    },
+    "SQL Server firewall does not allow 0.0.0.0/0": {
+        "controls": ["SC-07a", "SC-07c", "AC-04"],
+        "rationale": (
+            "A SQL firewall rule spanning 0.0.0.0–255.255.255.255 allows any internet "
+            "source to reach the server. This is a finding."
+        ),
+        "note": "Remove AllowAllWindowsAzureIps-style 0.0.0.0/0 rules; use private endpoints.",
+    },
+    "SQL Database point-in-time restore >= 7 days": {
+        "controls": ["CP-09", "CP-09(01)", "CP-10"],
+        "rationale": (
+            "Short-term PITR retention below 7 days cannot recover from delayed discovery "
+            "of corruption or ransomware. This is a finding."
+        ),
+        "note": "Set backup short-term retention to at least 7 days (35 is common for production).",
+    },
+    "Storage account diagnostic logging enabled": {
+        "controls": ["AU-02", "AU-03", "AU-09", "AU-12a"],
+        "rationale": (
+            "Without diagnostic settings on a storage account, blob/queue/table access is "
+            "not retained for review. Missing diagnostics are a finding."
+        ),
+        "note": "Send StorageRead/Write/Delete (or allLogs) to a Log Analytics workspace.",
+    },
+    "Flexible server public network access disabled": {
+        "controls": ["SC-07a", "SC-07c", "AC-04"],
+        "rationale": (
+            "A PostgreSQL or MySQL Flexible Server with public network access enabled is "
+            "reachable from the internet. This is a finding."
+        ),
+        "note": "Disable public network access and connect through a private endpoint or VNet.",
+    },
+    "AKS Azure Policy addon enabled": {
+        "controls": ["CM-02", "CM-06", "CM-06(01)"],
+        "rationale": (
+            "Without the Azure Policy addon, cluster configuration is not gated against "
+            "the organization's baseline. This is a finding."
+        ),
+        "note": "Enable the azurepolicy addon so Gatekeeper constraints apply to the cluster.",
+    },
+    "Trusted Launch enabled": {
+        "controls": ["SI-07", "SI-07(01)", "SI-07(05)"],
+        "rationale": (
+            "A VM without Trusted Launch (secure boot + vTPM) cannot attest boot integrity "
+            "or detect firmware/kernel tampering. This is a finding."
+        ),
+        "note": "Set security type to TrustedLaunch and enable secure boot and vTPM.",
+    },
+    "VM automatic patching enabled": {
+        "controls": ["SI-02", "SI-02(02)", "CM-02"],
+        "rationale": (
+            "A VM whose patch mode is Manual or ImageDefault does not receive automatic "
+            "OS security updates. This is a finding."
+        ),
+        "note": "Set patch mode to AutomaticByPlatform (preferred) or AutomaticByOS.",
+    },
+    "Log Analytics retention >= 1 year": {
+        "controls": ["AU-11", "AU-11(01)"],
+        "rationale": (
+            "A Log Analytics workspace retaining logs for fewer than 365 days does not "
+            "meet the FedRAMP audit-record retention baseline. This is a finding."
+        ),
+        "note": "Set workspace retention to 365 days or more (0 means unlimited).",
+    },
+    "Azure Policy assignments configured": {
+        "controls": ["CM-02", "CM-06", "CA-02"],
+        "rationale": (
+            "With no Azure Policy assignments, the subscription has no enforced "
+            "configuration baseline. This is a finding."
+        ),
+        "note": "Assign built-in or custom initiatives (e.g. CIS, NIST) at subscription scope.",
+    },
+    "Azure Policy resources compliant": {
+        "controls": ["CM-06", "CM-06(01)", "CA-07"],
+        "rationale": (
+            "Non-compliant resources mean the assigned baseline is not met. Each "
+            "non-compliant resource is a configuration finding."
+        ),
+        "note": "Remediate or exempt with documented justification; re-evaluate Policy compliance.",
+    },
+    "Key Vault diagnostic logging enabled": {
+        "controls": ["AU-02", "AU-09", "AU-12a"],
+        "rationale": (
+            "Without diagnostic logging, Key Vault key/secret use is not audited. Missing "
+            "diagnostics are a finding."
+        ),
+        "note": "Send AuditEvent (or allLogs) to a Log Analytics workspace or storage account.",
+    },
+    "HSM-backed key protection available": {
+        "controls": ["SC-12", "SC-13", "SC-13b"],
+        "rationale": (
+            "Without a Premium Key Vault or managed HSM, customer-managed keys are not "
+            "evidenced as FIPS 140 HSM-protected. This is a finding where SC-13 applies."
+        ),
+        "note": "Use Key Vault Premium or Azure Dedicated HSM / Managed HSM for FIPS 140-2/3 keys.",
+    },
+    "Policy assignment change alert": {
+        "controls": ["AU-06", "AU-06(01)", "SI-04", "CM-06"],
+        "rationale": (
+            "Without an activity-log alert on policy assignment writes, baseline changes "
+            "are not detected. This is a finding."
+        ),
+        "note": "Alert on Microsoft.Authorization/policyAssignments/write.",
+    },
+    "NSG change alert": {
+        "controls": ["AU-06", "AU-06(01)", "SI-04", "SC-07"],
+        "rationale": (
+            "Without an activity-log alert on NSG writes, firewall-rule changes go "
+            "unnoticed. This is a finding."
+        ),
+        "note": "Alert on Microsoft.Network/networkSecurityGroups/write.",
+    },
+    "Role assignment change alert": {
+        "controls": ["AU-06", "AU-06(01)", "SI-04", "AC-02"],
+        "rationale": (
+            "Without an activity-log alert on role assignment writes, privilege grants "
+            "are not detected. This is a finding."
+        ),
+        "note": "Alert on Microsoft.Authorization/roleAssignments/write.",
+    },
+    "Defender security contact configured": {
+        "controls": ["IR-05", "IR-06", "SI-04(05)"],
+        "rationale": (
+            "Without a Defender security contact, high-severity alerts may not be "
+            "delivered to responders. This is a finding."
+        ),
+        "note": "Configure at least one email on the subscription security contact.",
+    },
+    "Container registry admin user disabled": {
+        "controls": ["AC-06", "IA-05", "IA-02"],
+        "rationale": (
+            "ACR admin user enables a shared username/password that bypasses Entra. "
+            "Admin user enabled is a finding."
+        ),
+        "note": "Disable admin user and authenticate with Entra or managed identity.",
+    },
+    "Container registry public network access disabled": {
+        "controls": ["SC-07a", "SC-07c", "AC-04"],
+        "rationale": (
+            "A container registry with public network access enabled is reachable from "
+            "the internet. This is a finding."
+        ),
+        "note": "Disable public network access and pull through a private endpoint.",
+    },
+    "Container registry anonymous pull disabled": {
+        "controls": ["AC-03", "AC-06"],
+        "rationale": (
+            "Anonymous pull lets anyone retrieve images without authentication. This is "
+            "a finding."
+        ),
+        "note": "Disable anonymous pull; require Entra or token authentication.",
+    },
+    "Azure OpenAI diagnostic logging enabled": {
+        "controls": ["AU-02", "AU-03", "AU-12a"],
+        "rationale": (
+            "Without diagnostic logging on an Azure OpenAI account, prompts and "
+            "completions are not retained for review. This is a finding."
+        ),
+        "note": "Send Audit/RequestResponse (or allLogs) to a Log Analytics workspace.",
+    },
+    "Azure OpenAI content filter configured": {
+        "controls": ["SI-10", "SI-10(01)"],
+        "rationale": (
+            "Without a RAI / content-filter policy, harmful or out-of-policy prompts "
+            "and completions are not filtered. This is a finding."
+        ),
+        "note": "Assign a RAI policy (DefaultV2 or custom) on the OpenAI / AI Services account.",
+    },
+    "Azure OpenAI encrypted with CMK": {
+        "controls": ["SC-12", "SC-28", "SC-28(01)"],
+        "rationale": (
+            "An Azure OpenAI account using only platform-managed keys does not give the "
+            "customer control of the encryption key lifecycle. This is a finding where CMK is required."
+        ),
+        "note": "Configure customer-managed key encryption with Key Vault.",
+    },
+    "Azure OpenAI public network access disabled": {
+        "controls": ["SC-07a", "SC-07c", "AC-04"],
+        "rationale": (
+            "Azure OpenAI with public network access enabled is reachable from the "
+            "internet. This is a finding."
+        ),
+        "note": "Disable public network access and use a private endpoint.",
+    },
+    "Azure OpenAI local keys disabled": {
+        "controls": ["IA-05", "IA-02", "AC-06"],
+        "rationale": (
+            "Local API keys on an Azure OpenAI account are long-lived secrets that "
+            "bypass Entra Conditional Access and MFA. Local keys enabled is a finding."
+        ),
+        "note": "Set disableLocalAuth and authenticate with Entra or managed identity.",
+    },
+    "Public storage account has a private endpoint": {
+        "controls": ["SC-07a", "SC-07c", "AC-04"],
+        "rationale": (
+            "A storage account whose network default action is Allow, with no private "
+            "endpoint, is reachable over the public internet. This is a finding."
+        ),
+        "note": "Set default action to Deny and attach a private endpoint, or restrict to selected networks.",
+    },
+    "Public SQL server has a private endpoint": {
+        "controls": ["SC-07a", "SC-07c", "AC-04"],
+        "rationale": (
+            "A SQL server with public network access enabled and no private endpoint is "
+            "exposed to the internet. This is a finding."
+        ),
+        "note": "Disable public network access and connect through a private endpoint.",
+    },
+    "Open Key Vault has a private endpoint": {
+        "controls": ["SC-07a", "SC-07c", "AC-04"],
+        "rationale": (
+            "A Key Vault whose network ACL default action is Allow, with no private "
+            "endpoint, is reachable from any network. This is a finding."
+        ),
+        "note": "Set network ACL default action to Deny and attach a private endpoint.",
+    },
+    "VM is a backup protected item": {
+        "controls": ["CP-09", "CP-09d", "CP-10"],
+        "rationale": (
+            "A VM that is not a Recovery Services protected item has no Azure Backup "
+            "recovery point. This is a finding."
+        ),
+        "note": "Enable Azure Backup on the VM and confirm it appears as a protected item.",
     },
 }
