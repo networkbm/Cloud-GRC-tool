@@ -865,42 +865,6 @@ def main():
         console.print(famtable)
         console.print()
 
-    control_roll = report_mod.by_control(results)
-    if control_roll:
-        ctable = Table(
-            title="Control Compliance",
-            box=box.ROUNDED,
-            header_style="bold cyan",
-            show_lines=False,
-        )
-        ctable.add_column("Control", style="bold white", width=12)
-        ctable.add_column("Pass",    justify="right", width=6)
-        ctable.add_column("Fail",    justify="right", width=6)
-        ctable.add_column("N/A",     justify="right", width=6)
-        ctable.add_column("Compliance", width=22)
-
-        for control, d in control_roll.items():
-            rate = d["compliance_rate"]
-            if rate is None:
-                rate_display = "[dim]n/a[/]"
-            else:
-                pct = round(100 * rate)
-                bars = round(pct / 10)
-                color = "green" if pct == 100 else ("yellow" if pct >= 80 else "red")
-                meter = "█" * bars + "░" * (10 - bars)
-                rate_display = f"[{color}]{meter} {pct}%[/]"
-
-            ctable.add_row(
-                control,
-                f"[green]{d['passed']}[/]" if d["passed"] else "[dim]0[/]",
-                f"[red]{d['failed']}[/]" if d["failed"] else "[dim]0[/]",
-                f"[dim]{d['na']}[/]",
-                rate_display,
-            )
-
-        console.print(ctable)
-        console.print()
-
     if findings:
         sev_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
         findings.sort(key=lambda f: sev_order.get(f["severity"], 4))

@@ -115,7 +115,7 @@ cloudgrc_evidence_20260426_143022.zip
 - `controls/` is the auditor pack: one JSON and CSV per NIST 800-53 family (AC, AU, CA, CM, CP, IA, IR, RA, SC, SI). Each file contains every check that maps to that family, grouped by control ID, plus a `findings` list of failures. `INDEX.json` is the family-level table of contents.
 - `MANIFEST.json` indexes every collected file plus the run summary.
 
-At the end of each run CloudGRC prints four tables: collection results, NIST family coverage, per-control compliance, and the findings list.
+At the end of each run CloudGRC prints three tables: collection results, NIST family coverage, and the findings list. Per-control scores live in `controls/INDEX.json` and `assessment.json`.
 
 ---
 
