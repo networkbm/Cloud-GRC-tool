@@ -2992,12 +2992,14 @@ CHECKERS = {
 }
 
 
-def analyze(output_dir: Path) -> list:
+def analyze(output_dir: Path, scope: dict = None) -> list:
     """
     Walk an evidence output directory, load each JSON file, run the appropriate
     checks, and return all results (PASS / FAIL / N/A) across every resource.
     Cross-resource checks run last against the merged per-cloud evidence.
     """
+    from analyzers.scope import filter_results
+
     all_results = []
     merged = {}
 
@@ -3022,7 +3024,7 @@ def analyze(output_dir: Path) -> list:
     for cloud, cloud_data in merged.items():
         all_results.extend(check_cross(cloud_data, cloud))
 
-    return all_results
+    return filter_results(all_results, scope)
 
 
 def findings_only(results: list) -> list:

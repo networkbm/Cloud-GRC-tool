@@ -4,6 +4,7 @@ CloudGRC - Multi-Cloud Evidence Collection Platform
 """
 
 import sys
+from pathlib import Path
 
 import questionary
 from rich.console import Console
@@ -13,6 +14,7 @@ from rich.panel import Panel
 from rich.markup import escape
 from rich import box
 
+from analyzers.scope import ScopeError, load_scope
 from output.packager import EvidencePackager
 
 console = Console()
@@ -708,6 +710,20 @@ def noninteractive_setup():
     return selected_clouds, selected_categories
 
 
+def _print_scope(scope: dict):
+    if scope.get("mode") == "filtered":
+        ids = ", ".join(scope.get("ids") or [])
+        console.print(
+            f"  [white]Controls in scope:[/] [cyan]{scope['count']}[/] from "
+            f"[cyan]scope.json[/]  [dim]{ids}[/]\n"
+        )
+    else:
+        console.print(
+            "  [white]Controls in scope:[/] [dim]all checks "
+            "(scope.json missing or empty)[/]\n"
+        )
+
+
 def main():
     global DEMO_MODE, HOST_MODE, HOST_ONLY
     DEMO_MODE = "--demo" in sys.argv
@@ -731,6 +747,13 @@ def main():
     else:
         selected_clouds, selected_categories = noninteractive_setup()
 
+    try:
+        scope = load_scope(Path(__file__).resolve().parent / "scope.json")
+    except ScopeError as e:
+        console.print(f"\n  [red]{e}[/]\n")
+        sys.exit(1)
+    _print_scope(scope)
+
     console.print()
 
     with console.status("  [bold]Initializing collectors...[/]", spinner="dots"):
@@ -751,16 +774,19 @@ def main():
     from analyzers.checks import analyze, findings_only
     from analyzers import report as report_mod
     with console.status("  [bold]Analyzing evidence...[/]", spinner="dots"):
-        results = analyze(packager.output_dir)
+        results = analyze(packager.output_dir, scope)
     findings = findings_only(results)
 
     report_mod.annotate_evidence(packager.output_dir, results)
-    assessment_json, assessment_csv = report_mod.write_assessment(packager.output_dir, results)
+    assessment_json, assessment_csv = report_mod.write_assessment(
+        packager.output_dir, results, scope)
     packager.add_file(assessment_json, "-", "assessment")
     packager.add_file(assessment_csv, "-", "assessment")
-    for path in report_mod.write_control_families(packager.output_dir, results):
+    for path in report_mod.write_control_families(
+            packager.output_dir, results, scope):
         packager.add_file(path, "-", "controls")
     packager.manifest["summary"] = report_mod.summarize(results)
+    packager.manifest["scope"] = report_mod.scope_block(scope)
     packager.write_manifest()
     zip_path = packager.zip_package()
 
@@ -938,12 +964,18 @@ def main():
             f" / [dim]{overall['not_applicable']} n/a[/])"
         )
 
+    if scope.get("mode") == "filtered":
+        scope_line = f"[cyan]{scope['count']} IDs[/] from [cyan]scope.json[/]"
+    else:
+        scope_line = "[dim]all checks[/]"
+
     console.print(Panel(
         f"[bold green]Evidence package ready[/]\n\n"
         f"  [white]Compliance:[/] {compliance_line}\n"
         f"  [white]Directory: [/] {packager.output_dir}\n"
         f"  [white]Assessment:[/] [cyan]assessment.json[/] · [cyan]assessment.csv[/]\n"
         f"  [white]By control:[/] [cyan]controls/[/]  (AC · AU · CA · CM · CP · IA · IR · RA · SC · SI)\n"
+        f"  [white]Scope:     [/] {scope_line}\n"
         f"  [white]ZIP file:  [/] [cyan]{zip_path}[/]",
         title="Output",
         border_style="green",

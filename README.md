@@ -68,7 +68,11 @@ python cloudgrc.py          # launch the interactive dashboard
 python cloudgrc.py --demo   # sample data, no credentials required
 ```
 
-The dashboard lets you choose the mode (Cloud, OS, Cloud + OS, Demo) and then the clouds and categories. Everything below is optional and only for scripting or automation.
+The dashboard lets you choose the mode (Cloud, OS, Cloud + OS, Demo) and then the clouds and categories. Paste in-scope NIST IDs into `scope.json` in this folder to score only those controls; `[]` or a missing file runs every check.
+
+```json
+["AC-2", "AC-6", "IA-2", "IA-5", "SC-7", "SC-12", "AU-2", "AU-11"]
+```
 
 | Flag | Does |
 |---|---|
@@ -112,8 +116,8 @@ cloudgrc_evidence_20260426_143022.zip
 
 - Each category JSON holds `metadata`, raw `data`, `errors`, and an `assessment` block with per-resource verdicts.
 - `assessment.json` / `assessment.csv` are the full-run deliverable: every verdict, per-control and per-family rollups, and an overall compliance rate. The CSV includes `controls`, `rationale`, and `assessor_note` columns.
-- `controls/` is the auditor pack: one JSON and CSV per NIST 800-53 family (AC, AU, CA, CM, CP, IA, IR, RA, SC, SI). Each file contains every check that maps to that family, grouped by control ID, plus a `findings` list of failures. `INDEX.json` is the family-level table of contents.
-- `MANIFEST.json` indexes every collected file plus the run summary.
+- `controls/` is the auditor pack: one JSON and CSV per NIST 800-53 family (AC, AU, CA, CM, CP, IA, IR, RA, SC, SI). Each file contains every check that maps to that family, grouped by control ID, plus a `findings` list of failures. `INDEX.json` is the family-level table of contents. If `scope.json` lists control IDs, only those checks are scored; the cover sheet records the filter.
+- `MANIFEST.json` indexes every collected file plus the run summary and whether checks were scoped.
 
 At the end of each run CloudGRC prints three tables: collection results, NIST family coverage, and the findings list. Per-control scores live in `controls/INDEX.json` and `assessment.json`.
 

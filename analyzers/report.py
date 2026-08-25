@@ -132,12 +132,24 @@ def by_family(results: list) -> dict:
     return dict(sorted(families.items()))
 
 
-def write_assessment(output_dir: Path, results: list):
+def scope_block(scope: dict) -> dict:
+    if not scope or scope.get("mode") != "filtered":
+        return {"mode": "all", "file": "scope.json", "count": 0, "ids": []}
+    return {
+        "mode": "filtered",
+        "file": scope.get("file") or "scope.json",
+        "count": scope.get("count") or 0,
+        "ids": list(scope.get("ids") or []),
+    }
+
+
+def write_assessment(output_dir: Path, results: list, scope: dict = None):
     """Write assessment.json and assessment.csv to the evidence directory."""
     report = {
         "tool": "CloudGRC",
         "version": VERSION,
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "scope": scope_block(scope),
         "summary": summarize(results),
         "by_family": by_family(results),
         "by_control": by_control(results),
@@ -165,7 +177,7 @@ def write_assessment(output_dir: Path, results: list):
     return json_path, csv_path
 
 
-def write_control_families(output_dir: Path, results: list):
+def write_control_families(output_dir: Path, results: list, scope: dict = None):
     families = {}
     seen = {}
     for r in results:
@@ -259,6 +271,7 @@ def write_control_families(output_dir: Path, results: list):
             "tool": "CloudGRC",
             "version": VERSION,
             "generated_at": generated,
+            "scope": scope_block(scope),
             "families": index,
         }, f, indent=2, default=str)
     written.append(index_path)
